@@ -22,7 +22,7 @@
 | First Core Shatter | about 9 min |
 | Tiers 2 to 30 | mostly 5 to 20 min each |
 
-### Design choice to confirm
+### Design decision (confirmed by Colton)
 
 Core Shatter resets shards and the three trees, as in a normal prestige loop, but **lasers stay unlocked** and Core Memory keeps a share of levels. To make the trees fully permanent set `SHATTER_RESETS_TREES = false` in `src/config/balance.ts` and retune HP growth.
 
