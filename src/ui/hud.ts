@@ -1,7 +1,7 @@
 import { UPGRADES, formatNumber, upgradeCost, type Branch, type UpgradeId } from '../config/balance';
 import type { GameSim } from '../game/sim';
 import { decodeSave, type SaveData } from '../game/state';
-import { BRANCH_STYLE, hintFor, type ConsoleActions } from './holoConsole';
+import { BRANCH_STYLE, type ConsoleActions } from './holoConsole';
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -13,7 +13,6 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''):
 /** Flat overlay for the browser: enter VR, readouts, and a Tab drawer that mirrors the 3D console. */
 export class Hud {
   private root = el('div', 'hud');
-  private hint = el('div', 'hint');
   private drawer = el('aside', 'drawer');
   private wallet = el('div', 'wallet');
   private vr = el('button', 'vr', 'Enter VR');
@@ -38,8 +37,8 @@ export class Hud {
     this.mute.onclick = act.toggleMute;
     bar.append(this.vr, this.vrNote, shop, this.mode, this.mute);
 
-    const keys = el('div', 'keys', 'Click or Space: punch (hold click to wind up)   Right mouse or E: lasers   Drag: orbit   Wheel: zoom   R: recenter');
-    this.root.append(bar, this.hint, keys, this.drawer, this.stats);
+    const keys = el('div', 'keys', 'Click or Space: punch\nHold click: heavier punch\nRight mouse or E: lasers\nDrag: orbit, wheel: zoom\nR: recenter');
+    this.root.append(bar, keys, this.drawer, this.stats);
     this.stats.hidden = !showStats;
     this.buildDrawer();
     document.body.append(this.root);
@@ -134,7 +133,6 @@ export class Hud {
 
   private refresh() {
     const s = this.sim.state;
-    this.hint.textContent = hintFor(this.sim, false);
     this.mode.textContent = s.data.settings.mode === 'seated' ? 'Seated' : 'Standing';
     this.mute.textContent = s.data.settings.muted ? 'Sound off' : 'Sound on';
     if (!this.open) return;

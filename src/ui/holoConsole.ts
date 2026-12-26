@@ -146,7 +146,7 @@ function hexAlpha(hex: string, a: number) {
 
 // ---------------------------------------------------------------- hints
 
-/** One line telling the player the most useful next thing. Shared by the 3D status arc and the desktop HUD. */
+/** One line on the status arc telling the player the most useful next thing. */
 export function hintFor(sim: GameSim, vr: boolean): string {
   const s = sim.state;
   const d = s.data;
@@ -173,6 +173,12 @@ export function hintFor(sim: GameSim, vr: boolean): string {
 const ray = new THREE.Ray();
 const caster = new THREE.Raycaster();
 const local = new THREE.Vector3();
+const facing = new THREE.Matrix4();
+
+/** Turn a mesh's +Z toward a point given in its parent's space. (Object3D.lookAt wants world space.) */
+function faceTo(mesh: THREE.Object3D, target: THREE.Vector3) {
+  mesh.quaternion.setFromRotationMatrix(facing.lookAt(target, mesh.position, THREE.Object3D.DEFAULT_UP));
+}
 
 /** The lap deck: three upgrade panels, a control strip, and a status arc above the core. */
 export class HoloConsole {
@@ -255,32 +261,32 @@ export class HoloConsole {
       const place = (p: Panel, angle: number, lift: number) => {
         p.mesh.scale.setScalar(1);
         p.mesh.position.set(Math.sin(angle) * e.deckReach, y + lift, e.reach - Math.cos(angle) * e.deckReach);
-        p.mesh.lookAt(eye.x, eye.y, eye.z);
+        faceTo(p.mesh, eye);
       };
       place(kinetic, -e.deckSpread, 0.06);
       place(center, 0, 0);
       place(swarm, e.deckSpread, 0.06);
-      // The control strip hangs off the near edge of the center panel.
+      // The control strip sits on top of the right panel: below the center one it would be in the player's lap.
       strip.mesh.scale.setScalar(1);
-      strip.mesh.quaternion.copy(center.mesh.quaternion);
-      strip.mesh.position.set(0, -(center.height + strip.height) / 2 - 0.008, 0).applyQuaternion(center.mesh.quaternion).add(center.mesh.position);
+      strip.mesh.quaternion.copy(swarm.mesh.quaternion);
+      strip.mesh.position.set(0, (swarm.height + strip.height) / 2 + 0.008, 0).applyQuaternion(swarm.mesh.quaternion).add(swarm.mesh.position);
       status.mesh.scale.setScalar(1);
       status.mesh.position.set(0, core + 0.42, -0.22);
-      status.mesh.lookAt(eye);
+      faceTo(status.mesh, eye);
       this.funnel.position.set(0, center.height / 2 + 0.03, 0.01).applyQuaternion(center.mesh.quaternion).add(center.mesh.position);
       this.funnel.quaternion.copy(center.mesh.quaternion);
     } else {
       const face = (p: Panel, x: number, dy: number, z: number, s: number) => {
         p.mesh.scale.setScalar(s);
         p.mesh.position.set(x, core + dy, z);
-        p.mesh.lookAt(0, core + 0.1, 1.6);
+        faceTo(p.mesh, new THREE.Vector3(0, core + 0.1, 1.6));
       };
       face(kinetic, -0.72, -0.05, 0.05, 1.5);
       face(swarm, 0.72, -0.05, 0.05, 1.5);
-      face(center, 0, -0.5, 0.22, 1.12);
-      face(strip, 0, -0.685, 0.27, 1.12);
+      face(center, 0, -0.47, 0.3, 1.2);
+      face(strip, 0, -0.655, 0.37, 1.2);
       face(status, 0, 0.47, -0.1, 1.25);
-      this.funnel.position.set(0, core - 0.325, 0.24);
+      this.funnel.position.set(0, core - 0.29, 0.22);
       this.funnel.quaternion.identity();
     }
     this.pivot.rotation.y = 0;
@@ -580,17 +586,13 @@ export class HoloConsole {
     const def = sim.shattering ? tierDef(Math.max(1, data.tier - 1)) : sim.core.def;
     const accent = '#' + new THREE.Color(def.palette.accent).getHexString();
     this.frame(p, accent);
-    g.font = `800 58px ${FONT}`;
-    text(g, formatNumber(data.shards), 40, 76, 58, INK, 800);
-    const w = g.measureText(formatNumber(data.shards)).width;
-    text(g, 'shards', 54 + w, 76, 30, MUTED, 600);
+    text(g, formatNumber(data.shards), 40, 64, 54, INK, 800, 'left', 270);
+    text(g, 'shards', 40, 96, 26, MUTED, 600);
     text(g, `Tier ${def.tier}`, 512, 48, 30, MUTED, 600, 'center');
-    text(g, def.name, 512, 86, 38, accent, 700, 'center', 380);
+    text(g, def.name, 512, 90, 40, accent, 700, 'center', 380);
     if (data.dark > 0 || data.stats.shatters > 0) {
-      text(g, 'dark matter', 984, 76, 30, MUTED, 600, 'right');
-      g.font = `600 30px ${FONT}`;
-      const dw = g.measureText('dark matter').width;
-      text(g, formatNumber(data.dark), 970 - dw, 76, 50, BRANCH_STYLE.meta.color, 800, 'right');
+      text(g, formatNumber(data.dark), 984, 64, 54, BRANCH_STYLE.meta.color, 800, 'right', 270);
+      text(g, 'dark matter', 984, 96, 26, MUTED, 600, 'right');
     }
 
     // One segment per armor layer plus the reactor.

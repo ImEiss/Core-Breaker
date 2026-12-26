@@ -152,7 +152,7 @@ export class Effects {
       }`, false), 96, 2);
 
     // m0 origin,birth | m1 velocity,flight | m2 color,size | m3 swirl phase
-    const gem = new THREE.OctahedronGeometry(1).toNonIndexed();
+    const gem = new THREE.OctahedronGeometry(1);
     gem.scale(0.65, 1.2, 0.65);
     gem.computeVertexNormals();
     this.shards = new GpuPool(gem, fxMaterial({ ...time, uCollector: this.collector }, /* glsl */ `

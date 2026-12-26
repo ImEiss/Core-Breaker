@@ -211,6 +211,7 @@ export class CoreEntity {
   private halo: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   private shield: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   private crystals: THREE.InstancedMesh;
+  private fractures: THREE.InstancedMesh;
   private time = 0;
   private unfold = 1;
   private assemble = 0;
@@ -304,16 +305,45 @@ export class CoreEntity {
     this.shield.renderOrder = 6;
 
     // Weakpoints: crystal cluster with its own glow, drawn on top of the plates.
-    const crystal = new THREE.OctahedronGeometry(1, 0).toNonIndexed();
+    const crystal = new THREE.OctahedronGeometry(1, 0);
     crystal.scale(0.6, 0.6, 1.5);
     crystal.computeVertexNormals();
-    this.crystals = new THREE.InstancedMesh(crystal, new THREE.MeshBasicMaterial({ toneMapped: false }), WEAKPOINT.max * 3);
+    this.crystals = new THREE.InstancedMesh(crystal, new THREE.MeshBasicMaterial({
+      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    }), WEAKPOINT.max * 3);
     this.crystals.frustumCulled = false;
     this.crystals.renderOrder = 7;
     this.crystals.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < this.crystals.count; i++) this.crystals.setColorAt(i, new THREE.Color(1, 1, 1));
 
-    this.spin.add(this.outer.mesh, this.inner.mesh, this.reactor, this.crystals);
+    // The glowing fracture each cluster grows from, plus a closing ring that shows how long it lasts.
+    this.fractures = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
+      uniforms: { uCracks: { value: cracks }, uTime: { value: 0 } },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv; varying float vAge;
+        void main() {
+          vUv = uv * 2.0 - 1.0; vAge = instanceColor.r;
+          gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uCracks; uniform float uTime; varying vec2 vUv; varying float vAge;
+        void main() {
+          float r = length(vUv), fall = max(0.0, 1.0 - r);
+          float vein = 1.0 - smoothstep(0.02, 0.14, texture2D(uCracks, vUv * 0.32 + 0.5).r);
+          float ring = smoothstep(0.05, 0.0, abs(r - mix(0.9, 0.3, vAge)));
+          float beat = 0.75 + 0.25 * sin(uTime * 9.0);
+          vec3 c = vec3(1.0, 0.72, 0.25) * (fall * fall * 1.1 * beat + vein * fall * 1.6) + vec3(1.0, 0.93, 0.7) * ring * 0.8;
+          gl_FragColor = vec4(c, 1.0);
+          #include <colorspace_fragment>
+        }`,
+      transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending,
+    }), WEAKPOINT.max);
+    this.fractures.frustumCulled = false;
+    this.fractures.renderOrder = 6;
+    this.fractures.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < WEAKPOINT.max; i++) this.fractures.setColorAt(i, new THREE.Color(0, 0, 0));
+
+    this.spin.add(this.outer.mesh, this.inner.mesh, this.reactor, this.crystals, this.fractures);
     this.group.add(this.spin, this.halo, this.shield);
     this.applyTier();
     this.listen();
@@ -528,14 +558,18 @@ export class CoreEntity {
 
   private updateCrystals() {
     const list = this.sim.weakpoints;
-    let i = 0;
+    let i = 0, f = 0;
     for (const w of list) {
       const grow = Math.min(1, w.age * 4) * Math.min(1, (WEAKPOINT.lifetime - w.age) * 2);
       const beat = 1 + 0.12 * Math.sin(this.time * 9 + w.id);
       tmpV.set(w.dir.x, w.dir.y, w.dir.z);
       const base = tmpQ.setFromUnitVectors(FORWARD, tmpV).clone();
+      const size = 0.21 * grow;
+      tmpM.compose(tmpS.copy(tmpV).multiplyScalar(CORE_RADIUS * 1.045), base, new THREE.Vector3(size, size, size));
+      this.fractures.setMatrixAt(f, tmpM);
+      this.fractures.instanceColor!.setX(f++, w.age / WEAKPOINT.lifetime);
       for (let k = 0; k < 3; k++, i++) {
-        const s = 0.017 * grow * (k === 0 ? 1.25 * beat : 0.75) * (1 + 0.5 * w.focus);
+        const s = 0.02 * grow * (k === 0 ? 1.25 * beat : 0.75) * (1 + 0.5 * w.focus);
         const a = (k * 2.1) + w.id;
         tmpS.set(k ? Math.cos(a) * 0.022 : 0, k ? Math.sin(a) * 0.022 : 0, 0).applyQuaternion(base);
         tmpS.addScaledVector(tmpV, CORE_RADIUS * 1.03);
@@ -546,8 +580,12 @@ export class CoreEntity {
       }
     }
     this.crystals.count = i;
-    this.crystals.visible = i > 0;
+    this.fractures.count = f;
+    this.crystals.visible = this.fractures.visible = i > 0;
+    (this.fractures.material as THREE.ShaderMaterial).uniforms.uTime!.value = this.time;
     if (i > 0) {
+      this.fractures.instanceMatrix.needsUpdate = true;
+      this.fractures.instanceColor!.needsUpdate = true;
       this.crystals.instanceMatrix.needsUpdate = true;
       this.crystals.instanceColor!.needsUpdate = true;
     }

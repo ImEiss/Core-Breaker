@@ -15,7 +15,7 @@ const FORWARD = new THREE.Vector3(0, 0, 1);
 
 function droneGeometry(): THREE.BufferGeometry {
   // A dart: stretched octahedron, nose along +Z.
-  const g = new THREE.OctahedronGeometry(1, 0).toNonIndexed();
+  const g = new THREE.OctahedronGeometry(1, 0);
   g.scale(0.8, 0.35, 1.3);
   g.computeVertexNormals();
   return g;

@@ -1,6 +1,8 @@
 // Small offline cache. Pages: network first, so a deploy shows up at once.
 // Built files under assets/ have a content hash in their name: cache first.
 const CACHE = 'core-breaker-v1';
+// Everything here is a same-origin static file, so a Vary header must not hide a cached copy.
+const ANY = { ignoreVary: true };
 const SHELL = ['./', './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -23,7 +25,7 @@ self.addEventListener('message', (e) => {
     // Drop builds that are no longer in use.
     const keep = new Set(urls);
     for (const req of await c.keys()) if (req.url.includes('/assets/') && !keep.has(req.url)) await c.delete(req);
-    await Promise.all(urls.map((u) => c.match(u).then((hit) => hit || c.add(u)).catch(() => {})));
+    await Promise.all(urls.map((u) => c.match(u, ANY).then((hit) => hit || c.add(u)).catch(() => {})));
   }));
 });
 
@@ -38,9 +40,9 @@ self.addEventListener('fetch', (e) => {
     return res;
   };
   if (request.url.includes('/assets/')) {
-    e.respondWith(caches.match(request).then((hit) => hit || fetch(request).then(store)));
+    e.respondWith(caches.match(request, ANY).then((hit) => hit || fetch(request).then(store)));
   } else {
     e.respondWith(fetch(request).then(store).catch(async () =>
-      (await caches.match(request, { ignoreSearch: true })) || (request.mode === 'navigate' ? caches.match('./') : Response.error())));
+      (await caches.match(request, { ...ANY, ignoreSearch: true })) || (request.mode === 'navigate' ? caches.match('./', ANY) : Response.error())));
   }
 });

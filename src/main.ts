@@ -139,7 +139,10 @@ const unlock = () => {
 window.addEventListener('pointerdown', unlock);
 window.addEventListener('keydown', unlock);
 
-rig.desktop.onPress = () => holo.desktopClick();
+rig.desktop.onPress = () => {
+  rig.aimPointer();
+  return holo.desktopClick();
+};
 rig.desktop.onPunch = (speed) => weapons.desktopPunch(speed);
 rig.desktop.onToggleOverlay = () => hud.toggle();
 rig.onSession = (active) => {
@@ -299,6 +302,8 @@ renderer.setAnimationLoop((ms, frame) => {
     perf.fps = perf.frames / (time - perf.since);
     perf.frames = 0;
     perf.since = time;
+    // The HTML readout is invisible in a headset, so show the numbers on the status arc there.
+    if (rig.presenting && params.has('stats')) holo.setNotice(`${perf.fps.toFixed(0)} fps   ${perf.cpu.toFixed(1)} ms cpu   ${perf.calls} draw calls`, 2);
   }
 });
 
@@ -311,4 +316,4 @@ void XrRig.supported().then((ok) => {
 });
 
 // Handles for tests and for tuning from the browser console (?debug).
-if (params.has('debug')) Object.assign(window, { cb: { sim, state, rig, core, fx, renderer, scene, camera, perf, holo, weapons, step } });
+if (params.has('debug')) Object.assign(window, { cb: { sim, state, rig, core, fx, renderer, scene, camera, perf, holo, weapons, audio, step } });

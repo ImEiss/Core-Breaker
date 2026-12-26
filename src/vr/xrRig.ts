@@ -17,7 +17,7 @@ export interface Ergonomics {
 }
 
 export const ERGONOMICS: Record<PlayMode, Ergonomics> = {
-  seated: { reach: 0.72, coreDrop: 0.32, deckDrop: 0.57, deckReach: 0.5, deckSpread: 0.82 },
+  seated: { reach: 0.72, coreDrop: 0.28, deckDrop: 0.57, deckReach: 0.46, deckSpread: 0.82 },
   standing: { reach: 0.9, coreDrop: 0.42, deckDrop: 0.64, deckReach: 0.55, deckSpread: 0.82 },
 };
 
@@ -323,12 +323,22 @@ export class XrRig {
 
   // ------------------------------------------------------------ desktop
 
+  /** Point both desktop hands at the cursor. Also called on press, since a tap can land between two frames. */
+  aimPointer() {
+    const d = this.desktop;
+    this.v.set(d.pointer.x, d.pointer.y, 0.5).unproject(this.camera).sub(this.camera.position).normalize();
+    for (const h of this.state) {
+      h.ray.origin.copy(this.camera.position);
+      h.ray.direction.copy(this.v);
+    }
+  }
+
   private updateDesktop(dt: number) {
     const d = this.desktop;
     d.update(dt);
-    // Pull back on narrow windows so the console panels stay in frame.
-    const dist = 1.5 * d.zoom * Math.max(1, 1.65 / this.camera.aspect);
-    const y = this.coreHeight - 0.09;
+    // Pull back on narrow windows to keep the console in frame. Portrait phones use the Upgrades drawer instead.
+    const dist = 1.62 * d.zoom * THREE.MathUtils.clamp(1.65 / this.camera.aspect, 1, 1.8);
+    const y = this.coreHeight - 0.13;
     this.camera.position.set(
       Math.sin(d.yaw) * Math.cos(d.pitch) * dist, Math.max(0.1, y + Math.sin(d.pitch) * dist), Math.cos(d.yaw) * Math.cos(d.pitch) * dist,
     );
@@ -336,12 +346,10 @@ export class XrRig {
     this.camera.updateMatrixWorld();
     this.head.copy(this.camera.position);
 
-    this.v.set(d.pointer.x, d.pointer.y, 0.5).unproject(this.camera).sub(this.camera.position).normalize();
+    this.aimPointer();
     for (let i = 0; i < 2; i++) {
       const h = this.state[i]!;
       h.active = true;
-      h.ray.origin.copy(this.camera.position);
-      h.ray.direction.copy(this.v);
       h.orientation.copy(this.camera.quaternion);
       h.fist.set(i ? 0.3 : -0.3, -0.3, -0.72).applyQuaternion(this.camera.quaternion).add(this.camera.position);
       h.tip.copy(h.fist);
