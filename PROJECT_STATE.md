@@ -8,8 +8,11 @@
 - **Swarm**: up to 64 drones, 4 ring saws, chain-lightning pylons, siphon.
 - **Prestige**: shatter animation, Dark Matter, five permanent upgrades. Shields from tier 2, two shield phases per layer from tier 4.
 - **VR**: seated and standing layouts, recenter, controllers and hand tracking, haptics, poke and pointer console, deck that follows a standing player around the core.
+- **Settings page** on the console, in VR and on desktop: core reach, console height and tilt, punch sensitivity, haptic strength, seated or standing, recenter, performance readout, defaults. Every press applies and saves at once. Reach, height and tilt are kept separately for seated and standing.
+- **First-time guide**: a three-step banner above the status arc on brand-new saves and after a reset. It rests dimmed after 12 s and lights up again when the step can be done.
 - **Desktop**: everything playable with mouse and keyboard, plus an HTML upgrade drawer.
 - **Saves**: every 10 s, on purchase, on leaving the page; export, import, reset.
+- **Purchases**: scaffold only, see [Selling the full unlock](#selling-the-full-unlock). Everything is free and nothing is locked.
 - **PWA**: manifest, icons, offline cache, automatic VR when launched as an installed store app.
 - **CI**: tests and build on every pull request, deploy to GitHub Pages from `main`.
 
@@ -28,9 +31,9 @@ Core Shatter resets shards and the three trees, as in a normal prestige loop, bu
 
 ## Verified, and not
 
-Verified in Chromium: desktop play through real mouse and keyboard input, save, reload, offline start, and a VR session in Meta's IWER emulator (enter, recenter, swings, poke, pointer, lasers, standing walk-around, hand tracking, exit).
+Verified in Chromium: desktop play through real mouse and keyboard input, save, reload, offline start, and a VR session in Meta's IWER emulator (enter, recenter, swings, poke, pointer, lasers, standing walk-around, hand tracking, exit). Also there: settings by poke and by mouse, core reach while seated and while walked round the core, the guide from start to finish.
 
-**Not verified on a physical Quest 3**: frame rate, haptic feel, audio mix, text legibility, comfort of the reach distances. Peak load measured on desktop is 31 draw calls and 14k triangles, about double that in VR.
+**Not verified on a physical Quest 3**: frame rate, haptic feel, audio mix, text legibility, comfort of the reach distances. Peak load measured on desktop is 31 draw calls and 14k triangles, about double that in VR. The guide and the performance readout add one each per eye while shown.
 
 ## Controls
 
@@ -43,6 +46,7 @@ Verified in Chromium: desktop play through real mouse and keyboard input, save, 
 | Buy | poke a row, or point and pull trigger | poke, or point and pinch |
 | Recenter height and heading | thumbstick click, B or Y | Recenter on the console |
 | Seated / Standing | console button above the right panel | same |
+| Comfort settings | Settings, above the right panel | same |
 
 ### Desktop
 
@@ -53,6 +57,7 @@ Verified in Chromium: desktop play through real mouse and keyboard input, save, 
 | Orbit / zoom | drag / wheel |
 | Buy | click a console row, or Tab for the drawer |
 | Recenter view | R |
+| Comfort settings | Settings, below the center panel |
 
 ## Test on a Quest 3 in 60 seconds
 
@@ -62,18 +67,75 @@ Verified in Chromium: desktop play through real mouse and keyboard input, save, 
 
 Local alternative: `npm run dev`, open the printed `https://<your-ip>:5173` in the Quest browser on the same Wi-Fi, and accept the certificate warning.
 
+## Quest 3 calibration checklist (5 minutes)
+
+Sit where you will play, enter VR, and open **Settings** above the right panel. Changes save by themselves.
+
+1. **0:00 Recenter.** Look straight ahead and press Recenter. The core should sit a little below eye level.
+2. **0:30 Core reach.** Throw a relaxed jab. Knuckles should meet the core before the elbow locks. Step reach until they do.
+3. **1:15 Console height and tilt.** The center panel must clear your lap and read without craning your neck. If the core covers the top of the panel, lower the console or add reach.
+4. **2:00 Punch sensitivity.** Throw ten normal punches. Raise it if light swings do not register, lower it if every punch is a crit (gold number).
+5. **2:45 Haptics.** Each level plays a sample. Pick the strongest one that is still pleasant after a minute of punching.
+6. **3:15 Performance.** Turn on Perf HUD, then punch and fire lasers for 30 s. Fps should hold at 72 and draws stay under 150.
+7. **4:00 Standing.** Switch to Standing, recenter, and repeat steps 2 and 3: standing keeps its own reach, height and tilt.
+8. **4:40 Keep it.** Leave VR, reload, enter again, and check that the settings held.
+
+Write down the numbers you end on. If they are far from the defaults, change the defaults: reach in both `ERGONOMICS` (`src/vr/xrRig.ts`) and `DEFAULT_FIT` (`src/vr/calibrationStore.ts`), the rest of the layout in `ERGONOMICS`.
+
 ## Headset polish list, in order
 
 1. **Frame rate**: open with `?stats` (numbers appear on the status arc in VR) and profile with OVR Metrics Tool during a tier 3 fight with full swarm. If GPU-bound, raise foveation in `xrRig.ts` (0.6 now) first.
-2. **Reach and deck angle**: tune `ERGONOMICS` in `src/vr/xrRig.ts`. Check the center panel clears your lap.
+2. **Reach and deck angle**: run the calibration checklist above and carry the numbers into the defaults.
 3. **Gauntlet alignment**: the knuckle and fingertip offsets in `updateHand()` are estimates for Touch Plus controllers.
 4. **Punch feel**: `PUNCH.minSpeed`, `refSpeed` and `critSpeed` in `balance.ts` against your real swings, then the haptic curve in `weapons.ts`.
 5. **Hand tracking**: check fast punches are not lost when tracking drops.
 6. **Audio mix** on the headset speakers, especially bass.
 7. **Text size** on the side panels.
 
-## Before store submission
+## Package for the Meta Horizon Store
 
-- Package with Meta's Bubblewrap fork: `npm i -g @meta-quest/bubblewrap-cli`, `bubblewrap init --manifest=<url>/manifest.webmanifest --metaquest`, set `horizonOSAppMode` to `immersive` in `twa-manifest.json`, `bubblewrap build`.
-- Publish the generated `assetlinks.json` at `/.well-known/` on the **root** of the domain. A project page at `github.io/Core-Breaker/` cannot do that alone: use a custom domain or an `imeiss.github.io` repository.
-- Store art, privacy policy and content rating.
+Checked against `@meta-quest/bubblewrap-cli` 1.24.1. Needs Node 18 or later; Bubblewrap offers to download JDK 17 and the Android tools on first run. No APK has been built from this project yet.
+
+**Decide first**: the final web address and the package id (for example `com.yourstudio.corebreaker`). Neither can change after release without losing updates. The address needs `assetlinks.json` at the **root** of its domain, which `imeiss.github.io/Core-Breaker/` cannot provide alone: use a custom domain, or an `imeiss.github.io` repository with that file and an empty `.nojekyll`.
+
+```bash
+npm install -g @meta-quest/bubblewrap-cli
+mkdir core-breaker-apk && cd core-breaker-apk      # outside this repository
+
+bubblewrap init --metaquest --manifest=https://imeiss.github.io/Core-Breaker/manifest.webmanifest
+#   App mode:        immersive
+#   Package id:      your final id
+#   Horizon Billing: No for now. Yes, plus the Application ID from the Meta dashboard, once you sell the unlock
+#   Signing key:     let it create ./android.keystore
+
+# Print the SHA-256 fingerprint, then add it. This writes assetlinks.json.
+keytool -list -v -keystore android.keystore -alias android
+bubblewrap fingerprint add <SHA-256 fingerprint>
+# Publish it as https://<domain>/.well-known/assetlinks.json BEFORE testing: without it an immersive app does not launch.
+
+bubblewrap build                                    # app-release-signed.apk
+adb install -r app-release-signed.apk               # headset in developer mode
+```
+
+For the next version run `bubblewrap update`, then `bubblewrap build`. Web changes need no new APK, because the app loads the live site.
+
+**Back up `android.keystore` and its passwords** somewhere safe and never commit them. Store updates must be signed with the same key.
+
+Upload to a test channel with Meta Quest Developer Hub, or from the command line with Meta's `ovr-platform-util`:
+
+```bash
+ovr-platform-util upload-quest-build --app-id <id> --token <token> --apk app-release-signed.apk --channel ALPHA --age-group <TEENS_AND_ADULTS | MIXED_AGES | CHILDREN>
+```
+
+Still needed for submission: store art, privacy policy, content rating.
+
+## Selling the full unlock
+
+`src/store/monetization.ts` wraps the Digital Goods and Payment Request APIs. Nothing in the game calls it yet. `FULL_UNLOCK_FREE = true` makes the unlock free for everyone. To start selling:
+
+1. In the Meta dashboard create a **durable** add-on, $4.99, SKU `full_prestige_deep_sector_unlock`, and complete the Data Use Checkup.
+2. Package with Horizon Billing enabled.
+3. Decide what is locked, gate it on `monetization.entitlement()` (treat `unknown` as unlocked), and call `monetization.purchase()` from a button press.
+4. Set `FULL_UNLOCK_FREE = false`. Billing works in builds installed from a store channel; for a sideloaded APK turn on `chrome://flags/#enable-debug-for-store-billing` on the headset.
+
+Ownership is checked in the browser only. That is normal for a small offline game, but a determined player can bypass it.
