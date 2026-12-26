@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WEAKPOINT, type TierDef } from '../config/balance';
+import { PLATE_STYLES, type BeltDef, type PlateStyle } from '../config/tiers';
 import type { Effects } from './fx';
 import { icosphereFaces } from './icosphere';
 import { SHATTER } from './prestige';
@@ -12,9 +13,30 @@ const INNER_SCALE = 0.78;
 const REACTOR_REST = 0.15;
 const REACTOR_EXPOSED = 0.215;
 const MAX_PLATES = 180;
+const MAX_SLABS = 10;
+/** The belt rides just outside the shield. */
+const BELT_RADIUS = 1.16;
+/** Shortest gap between whole-core flashes in seconds. Under three a second is the usual photosensitivity limit. */
+const FLASH_GAP = 0.36;
+
+/** One step of a plate's cross-section: pull in from the plate edge, radius, and which finish the wall up to it gets. */
+type Step = [shrink: number, radius: number, finish: number];
+/** Finishes, read by the fragment shader. */
+const TOP = 0, BEVEL = 1, SEAM = 2, HEART = 3;
+
+/** `apex` closes the plate with a point at that radius; null leaves the last step flat. */
+const PROFILES: Record<PlateStyle, { steps: Step[]; apex: number | null; lean: number; cap: number }> = {
+  geode: { steps: [[0.1, 0.84, SEAM], [0.07, 0.955, SEAM], [0.2, 1, BEVEL]], apex: null, lean: 0, cap: TOP },
+  panel: { steps: [[0.1, 0.84, SEAM], [0.04, 0.97, SEAM], [0.1, 1, BEVEL], [0.3, 1, TOP], [0.36, 0.955, SEAM]], apex: null, lean: 0, cap: TOP },
+  facet: { steps: [[0.1, 0.84, SEAM], [0.06, 0.94, SEAM]], apex: 1.05, lean: 0.55, cap: TOP },
+  spike: { steps: [[0.1, 0.84, SEAM], [0.07, 0.92, SEAM], [0.4, 0.965, BEVEL]], apex: 1.1, lean: 0, cap: TOP },
+  scale: { steps: [[0.1, 0.84, SEAM], [0.04, 0.93, SEAM], [0.22, 0.99, BEVEL], [0.5, 1.02, TOP]], apex: 1.03, lean: 0.25, cap: TOP },
+  crown: { steps: [[0.1, 0.84, SEAM], [0.06, 0.96, SEAM], [0.16, 1.02, BEVEL], [0.4, 0.99, TOP]], apex: 0.9, lean: 0, cap: HEART },
+};
 
 /** Merged geometry for all plates of a layer: one draw call, posed per plate in the vertex shader. */
-function buildPlates(frequency: number): THREE.BufferGeometry {
+function buildPlates(frequency: number, style: PlateStyle): THREE.BufferGeometry {
+  const { steps, apex, lean, cap } = PROFILES[style];
   const pos: number[] = [], nor: number[] = [], dir: number[] = [], info: number[] = [], uv: number[] = [];
   const v = new THREE.Vector3(), n = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3();
   const u = new THREE.Vector3(), w = new THREE.Vector3();
@@ -26,7 +48,8 @@ function buildPlates(frequency: number): THREE.BufferGeometry {
     w.crossVectors(c, u).normalize();
     const ring = (shrink: number, radius: number) =>
       corners.map((p) => new THREE.Vector3().lerpVectors(p, c, shrink).normalize().multiplyScalar(radius));
-    const top = ring(0.2, 1), bevel = ring(0.07, 0.955), base = ring(0.1, 0.84);
+    const rings = steps.map(([shrink, radius]) => ring(shrink, radius));
+    const last = rings[rings.length - 1]!;
     const tri = (a: THREE.Vector3, b: THREE.Vector3, d: THREE.Vector3, edge: number) => {
       n.crossVectors(e1.subVectors(b, a), e2.subVectors(d, a)).normalize();
       for (const p of [a, b, d]) {
@@ -38,13 +61,18 @@ function buildPlates(frequency: number): THREE.BufferGeometry {
         uv.push(v.dot(u) * 0.9 + Math.abs(seed) * 5, v.dot(w) * 0.9 + Math.abs(seed * 7) % 5);
       }
     };
-    tri(top[0]!, top[1]!, top[2]!, 0);
+    // Leaning the point toward one corner turns identical pyramids into broken crystal.
+    const tip = apex === null ? null
+      : c.clone().lerp(corners[index % 3]!, lean * Math.abs(seed) * 0.6).normalize().multiplyScalar(apex);
+    if (!tip) tri(last[0]!, last[1]!, last[2]!, cap);
     for (let i = 0; i < 3; i++) {
       const j = (i + 1) % 3;
-      tri(bevel[i]!, bevel[j]!, top[j]!, 1);
-      tri(bevel[i]!, top[j]!, top[i]!, 1);
-      tri(base[i]!, base[j]!, bevel[j]!, 2);
-      tri(base[i]!, bevel[j]!, bevel[i]!, 2);
+      if (tip) tri(last[i]!, last[j]!, tip, cap);
+      for (let k = 1; k < rings.length; k++) {
+        const low = rings[k - 1]!, high = rings[k]!, finish = steps[k]![2];
+        tri(low[i]!, low[j]!, high[j]!, finish);
+        tri(low[i]!, high[j]!, high[i]!, finish);
+      }
     }
   });
   const g = new THREE.BufferGeometry();
@@ -101,26 +129,66 @@ const LIGHTING = /* glsl */ `
     return base * (0.22 + 0.95 * k + 0.3 * f) + spec;
   }`;
 
+/** Dents whatever it is applied to under the last blow. Works in any units, because it scales with the point. */
+const SQUASH = /* glsl */ `
+  uniform vec3 uHitDir; uniform float uPress;
+  vec3 squash(vec3 p) {
+    float len = length(p), f = max(0.0, dot(p, uHitDir) / max(len, 1e-4));
+    return p * (1.0 + 0.025 * uPress) - uHitDir * (uPress * 0.13 * len * f * f);
+  }`;
+
+/** Uniforms every layer of the core shares, so one write moves them all together. */
+interface HitUniforms {
+  uHitDir: THREE.IUniform<THREE.Vector3>;
+  uPress: THREE.IUniform<number>;
+  uStrike: THREE.IUniform<number>;
+  uSurge: THREE.IUniform<number>;
+}
+
+/** Curved slabs merged into one mesh and bent around the axis in the vertex shader: one draw call for any belt. */
+function buildBelt(): THREE.BufferGeometry {
+  const box = new THREE.BoxGeometry(1, 1, 1, 8, 1, 1).toNonIndexed();
+  const n = box.getAttribute('position').count;
+  const pos = new Float32Array(n * 3 * MAX_SLABS), nor = new Float32Array(n * 3 * MAX_SLABS);
+  const uv = new Float32Array(n * 2 * MAX_SLABS), slab = new Float32Array(n * MAX_SLABS);
+  for (let i = 0; i < MAX_SLABS; i++) {
+    pos.set(box.getAttribute('position').array, i * n * 3);
+    nor.set(box.getAttribute('normal').array, i * n * 3);
+    uv.set(box.getAttribute('uv').array, i * n * 2);
+    slab.fill(i, i * n, (i + 1) * n);
+  }
+  box.dispose();
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setAttribute('aSlab', new THREE.BufferAttribute(slab, 1));
+  return g;
+}
+
 class PlateLayer {
   readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   readonly state = new Uint8Array(256 * 4);
   readonly flash = new Float32Array(MAX_PLATES);
   private texture: THREE.DataTexture;
+  /** HP at the last sync, to spot plates that are regrowing. */
+  private seen = new Float64Array(MAX_PLATES);
   u: Record<string, THREE.IUniform>;
 
-  constructor(cracks: THREE.Texture, private geometries: Map<number, THREE.BufferGeometry>) {
+  constructor(cracks: THREE.Texture, private geometries: Map<string, THREE.BufferGeometry>, hit: HitUniforms) {
     this.texture = new THREE.DataTexture(this.state, 256, 1);
     this.u = {
       uState: { value: this.texture }, uCracks: { value: cracks }, uTime: { value: 0 }, uRough: { value: 0 },
       uAssemble: { value: 1 }, uPlate: { value: new THREE.Color() }, uAlt: { value: new THREE.Color() },
-      uHot: { value: new THREE.Color() }, uDim: { value: 1 },
+      uHot: { value: new THREE.Color() }, uMend: { value: new THREE.Color() }, uDim: { value: 1 }, ...hit,
     };
-    this.mesh = new THREE.Mesh(this.geometry(2), new THREE.ShaderMaterial({
+    this.mesh = new THREE.Mesh(this.geometry(2, 'geode'), new THREE.ShaderMaterial({
       uniforms: this.u,
       vertexShader: /* glsl */ `
         uniform highp sampler2D uState; uniform float uRough, uAssemble;
         attribute vec3 aDir, aInfo;
         varying vec3 vN, vV, vP; varying vec4 vS; varying vec2 vUv; varying vec2 vI;
+        ${SQUASH}
         void main() {
           vS = texelFetch(uState, ivec2(int(aInfo.x + 0.5), 0), 0);
           float seed = aInfo.y;
@@ -133,12 +201,13 @@ class PlateLayer {
           float t = clamp(uAssemble * 1.8 - seed * 0.8, 0.0, 1.0);
           float away = pow(1.0 - t, 3.0);
           p = mix(p, c, away) + aDir * away * 2.6 + cross(aDir, vec3(0.0, 1.0, 0.0)) * away * 1.4;
+          p = squash(p);
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           vN = normalMatrix * normal; vV = -mv.xyz; vUv = uv; vI = vec2(seed, aInfo.z); vP = p;
           gl_Position = projectionMatrix * mv;
         }`,
       fragmentShader: /* glsl */ `
-        uniform sampler2D uCracks; uniform vec3 uPlate, uAlt, uHot; uniform float uTime, uDim;
+        uniform sampler2D uCracks; uniform vec3 uPlate, uAlt, uHot, uMend; uniform float uTime, uDim, uStrike, uSurge;
         varying vec3 vN, vV, vP; varying vec4 vS; varying vec2 vUv; varying vec2 vI;
         ${LIGHTING}
         void main() {
@@ -153,8 +222,13 @@ class PlateLayer {
           float width = 0.02 + 0.2 * damage;
           float crack = (1.0 - smoothstep(width * 0.35, width, cr.r)) * smoothstep(0.02, 0.18, damage);
           float pulse = 0.85 + 0.15 * sin(uTime * 5.0 + vI.x * 30.0);
-          float seam = vI.y > 1.5 ? 0.5 : vI.y > 0.5 ? 0.1 : 0.0;
-          col += uHot * (crack * (0.5 + 1.5 * damage) + seam * (0.35 + damage) + damage * damage * 0.35) * pulse;
+          float seam = vI.y > 2.5 ? 0.55 : vI.y > 1.5 ? 0.5 : vI.y > 0.5 ? 0.1 : 0.0;
+          // Regrowing plates glow in the core's accent color instead of hot.
+          vec3 heat = mix(uHot, uMend, vS.a);
+          col += heat * (crack * (0.5 + 1.5 * damage) + seam * (0.35 + damage) + damage * damage * 0.35) * pulse;
+          // A surge breathes light through the seams, slowly enough never to strobe.
+          col += uHot * uSurge * (0.12 + 0.5 * seam + 0.3 * rim) * (0.8 + 0.2 * sin(uTime * 4.0));
+          col += (uAlt * 0.35 + 0.15) * uStrike;
           col = mix(col, vec3(1.0), vS.g * 0.75);
           gl_FragColor = vec4(col * uDim, 1.0);
           #include <colorspace_fragment>
@@ -163,20 +237,23 @@ class PlateLayer {
     this.mesh.frustumCulled = false;
   }
 
-  geometry(frequency: number): THREE.BufferGeometry {
-    let g = this.geometries.get(frequency);
-    if (!g) this.geometries.set(frequency, (g = buildPlates(frequency)));
+  geometry(frequency: number, style: PlateStyle): THREE.BufferGeometry {
+    const key = `${style}${frequency}`;
+    let g = this.geometries.get(key);
+    if (!g) this.geometries.set(key, (g = buildPlates(frequency, style)));
     return g;
   }
 
   configure(def: TierDef, layer: number) {
-    this.mesh.geometry = this.geometry(def.layerFrequency[layer]!);
+    this.mesh.geometry = this.geometry(def.layerFrequency[layer]!, def.plateStyle);
     const depth = layer / Math.max(1, def.layerHp.length - 1);
     (this.u.uPlate!.value as THREE.Color).set(def.palette.plate).lerp(new THREE.Color(def.palette.plateAlt), depth * 0.5);
     (this.u.uAlt!.value as THREE.Color).set(def.palette.plateAlt).lerp(new THREE.Color(def.palette.hot), depth * 0.3);
     (this.u.uHot!.value as THREE.Color).set(def.palette.hot);
+    (this.u.uMend!.value as THREE.Color).set(def.palette.accent);
     this.u.uRough!.value = def.roughness;
     this.flash.fill(0);
+    this.seen.fill(0);
     for (let i = 0; i < 256; i++) this.state.set([0, 0, 255, 0], i * 4);
     this.texture.needsUpdate = true;
   }
@@ -187,6 +264,8 @@ class PlateLayer {
       this.state[i * 4] = 255 * (1 - hp[i]! / max);
       this.state[i * 4 + 1] = 255 * f;
       this.state[i * 4 + 2] = hp[i]! > 0 ? 255 : 0;
+      this.state[i * 4 + 3] = this.seen[i]! > 0 && hp[i]! > this.seen[i]! ? 255 : 0;
+      this.seen[i] = hp[i]!;
     }
     this.texture.needsUpdate = true;
   }
@@ -223,40 +302,67 @@ export class CoreEntity {
   private imploded = false;
   private rebuilt = true;
   private shieldGlow = 0;
+  private belt: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  private beltOpen = 0;
+  private beltGlow = 0;
+  private sparkIn = 0;
+  private pressVel = 0;
+  /** The shield does not spin with the plates, so it needs the blow in its own frame. */
+  private shieldDir = new THREE.Vector3(0, 0, 1);
+  private flashIn = 0;
+  private hit: HitUniforms = {
+    uHitDir: { value: new THREE.Vector3(0, 0, 1) }, uPress: { value: 0 }, uStrike: { value: 0 }, uSurge: { value: 0 },
+  };
 
   constructor(private sim: GameSim, private fx: Effects) {
     const cracks = crackTexture();
-    const geometries = new Map<number, THREE.BufferGeometry>();
-    this.outer = new PlateLayer(cracks, geometries);
-    this.inner = new PlateLayer(cracks, geometries);
-    this.outer.geometry(3); // Build both resolutions up front so no layer change can hitch.
+    const geometries = new Map<string, THREE.BufferGeometry>();
+    this.outer = new PlateLayer(cracks, geometries, this.hit);
+    this.inner = new PlateLayer(cracks, geometries, this.hit);
+    // Build every plate shape up front so no layer or tier change can hitch.
+    for (const style of PLATE_STYLES) for (const f of [2, 3]) this.outer.geometry(f, style);
     this.inner.mesh.scale.setScalar(CORE_RADIUS * INNER_SCALE);
     this.inner.u.uDim!.value = 0.55;
 
-    this.reactor = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 3), new THREE.ShaderMaterial({
+    this.reactor = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 7), new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 }, uColor: { value: this.color.reactor }, uHot: { value: this.color.hot }, uCracks: { value: cracks },
-        uDamage: { value: 0 }, uFlare: { value: 0 },
+        uDamage: { value: 0 }, uFlare: { value: 0 }, uShape: { value: 2 }, uSpikes: { value: 0 }, uTwist: { value: 0 }, uBands: { value: 0 },
+        ...this.hit,
       },
       vertexShader: /* glsl */ `
-        uniform float uTime, uDamage; varying vec3 vN, vV, vP;
+        uniform float uTime, uDamage, uShape, uSpikes, uTwist; varying vec3 vN, vV, vP;
+        ${SQUASH}
         void main() {
           float w = sin(position.x * 9.0 + uTime * 3.0) * sin(position.y * 8.0 - uTime * 2.2) * sin(position.z * 7.0 + uTime * 1.7);
-          vec3 p = position * (1.0 + w * (0.03 + 0.09 * uDamage));
+          vec3 q = abs(position) + 1e-4;
+          // Superellipsoid: one mesh that runs from octahedron through sphere to cube.
+          float r = pow(pow(q.x, uShape) + pow(q.y, uShape) + pow(q.z, uShape), -1.0 / uShape);
+          r = mix(r, 1.0, 0.25);
+          float s = sin(atan(position.x, position.z) * 5.0 + uTime * 0.4) * sin(position.y * 6.0 + uTime * 0.3);
+          r *= 1.0 + uSpikes * (pow(abs(s), 3.0) - 0.2);
+          vec3 p = position * r * (1.0 + w * (0.03 + 0.09 * uDamage));
+          float a = uTwist * position.y * 0.5, ca = cos(a), sa = sin(a);
+          p.xz = mat2(ca, -sa, sa, ca) * p.xz;
+          p = squash(p);
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           vN = normalMatrix * normal; vV = -mv.xyz; vP = position;
           gl_Position = projectionMatrix * mv;
         }`,
       fragmentShader: /* glsl */ `
-        uniform sampler2D uCracks; uniform vec3 uColor, uHot; uniform float uTime, uDamage, uFlare;
+        uniform sampler2D uCracks; uniform vec3 uColor, uHot; uniform float uTime, uDamage, uFlare, uShape, uSpikes, uBands, uSurge;
         varying vec3 vN, vV, vP;
         void main() {
-          float f = max(0.0, dot(normalize(vN), normalize(vV)));
+          // Shaped reactors take their normal from the bent surface; the plain sphere keeps its smooth one.
+          float shaped = clamp(abs(uShape - 2.0) * 2.0 + uSpikes * 8.0, 0.0, 1.0);
+          vec3 n = mix(normalize(vN), normalize(cross(dFdx(vV), dFdy(vV))), shaped);
+          float f = max(0.0, dot(normalize(n), normalize(vV)));
           vec2 uv = vec2(atan(vP.x, vP.z) * 0.637, vP.y) + uTime * vec2(0.02, 0.035);
           vec2 c = texture2D(uCracks, uv * 0.75).rg;
           float vein = 1.0 - smoothstep(0.0, 0.16 + 0.3 * uDamage, c.r);
           vec3 col = mix(uHot * 0.35, uColor, f * 0.8) + uColor * vein * 0.9;
-          col += vec3(1.0) * (pow(f, 5.0) * 0.45 + uFlare);
+          col += uHot * uBands * smoothstep(0.75, 1.0, sin(vP.y * 22.0 - uTime * 1.5)) * 0.8;
+          col += vec3(1.0) * (pow(f, 5.0) * 0.45 + uFlare + 0.12 * uSurge);
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
         }`,
@@ -284,11 +390,12 @@ export class CoreEntity {
     this.halo.renderOrder = 5;
 
     this.shield = new THREE.Mesh(new THREE.IcosahedronGeometry(CORE_RADIUS * 1.13, 5), new THREE.ShaderMaterial({
-      uniforms: { uColor: { value: this.color.accent }, uGlow: { value: 0 }, uAmount: { value: 0 }, uTime: { value: 0 } },
+      uniforms: { uColor: { value: this.color.accent }, uGlow: { value: 0 }, uAmount: { value: 0 }, uTime: { value: 0 }, ...this.hit, uHitDir: { value: this.shieldDir } },
       vertexShader: /* glsl */ `
         varying vec3 vN, vV, vP;
+        ${SQUASH}
         void main() {
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vec4 mv = modelViewMatrix * vec4(squash(position), 1.0);
           vN = normalMatrix * normalize(position); vV = -mv.xyz; vP = normalize(position);
           gl_Position = projectionMatrix * mv;
         }`,
@@ -343,7 +450,49 @@ export class CoreEntity {
     this.fractures.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < WEAKPOINT.max; i++) this.fractures.setColorAt(i, new THREE.Color(0, 0, 0));
 
-    this.spin.add(this.outer.mesh, this.inner.mesh, this.reactor, this.crystals, this.fractures);
+    this.belt = new THREE.Mesh(buildBelt(), new THREE.ShaderMaterial({
+      uniforms: {
+        uSlabs: { value: 7 }, uSpan: { value: 0.5 }, uHalf: { value: 0.24 }, uOpen: { value: 0 }, uTime: { value: 0 },
+        uPlate: { value: this.color.plate }, uHot: { value: this.color.hot }, uGlow: { value: 0 }, uGlowAt: { value: 0 },
+        uStrike: this.hit.uStrike,
+      },
+      vertexShader: /* glsl */ `
+        uniform float uSlabs, uSpan, uHalf, uOpen; attribute float aSlab;
+        varying vec3 vN, vV; varying vec2 vUv; varying float vA, vFace;
+        void main() {
+          float a = aSlab * 6.283185 / uSlabs + position.x * uSpan;
+          vec3 out3 = vec3(sin(a), 0.0, cos(a)), side = vec3(cos(a), 0.0, -sin(a));
+          // Chamfer the outer edge so slabs read as machined armor.
+          float outer = position.z + 0.5;
+          float r = ${BELT_RADIUS.toFixed(2)} + 0.07 * outer + (1.0 - uOpen) * 1.6;
+          vec3 p = out3 * r + vec3(0.0, position.y * 2.0 * uHalf * ${BELT_RADIUS.toFixed(2)} * (1.0 - 0.16 * outer), 0.0);
+          p *= step(aSlab + 0.5, uSlabs) * step(0.01, uOpen);
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          vN = normalMatrix * (out3 * normal.z + side * normal.x + vec3(0.0, normal.y, 0.0));
+          vV = -mv.xyz; vUv = uv; vA = a; vFace = normal.z;
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uPlate, uHot; uniform float uGlow, uGlowAt, uTime, uStrike;
+        varying vec3 vN, vV; varying vec2 vUv; varying float vA, vFace;
+        ${LIGHTING}
+        void main() {
+          vec3 n = normalize(vN), v = normalize(vV);
+          vec3 base = mix(uPlate, vec3(0.42, 0.45, 0.52), 0.6);
+          float d = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+          float trim = vFace > 0.5 ? smoothstep(0.09, 0.06, d) * smoothstep(0.02, 0.04, d) : 0.0;
+          float chevron = vFace > 0.5 ? smoothstep(0.44, 0.5, abs(fract(vUv.x * 4.0 + abs(vUv.y - 0.5)) - 0.5)) * step(0.16, d) : 0.0;
+          vec3 col = shade(base * (1.0 - 0.45 * chevron), n, v, 0.8) + uHot * trim * 0.8;
+          float near = max(0.0, cos(vA - uGlowAt));
+          col += uHot * uGlow * pow(near, 8.0) * 0.9 + uStrike * 0.08;
+          gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    }));
+    this.belt.scale.setScalar(CORE_RADIUS);
+    this.belt.frustumCulled = false;
+
+    this.spin.add(this.belt, this.outer.mesh, this.inner.mesh, this.reactor, this.crystals, this.fractures);
     this.group.add(this.spin, this.halo, this.shield);
     this.applyTier();
     this.listen();
@@ -363,6 +512,16 @@ export class CoreEntity {
     return { x: tmpV.x, y: tmpV.y, z: tmpV.z };
   }
 
+  /** Recoil from one blow: a dent that springs back, and a flash held under the comfort limit. Only the core moves. */
+  private recoil(dir: Vec3, strength: number) {
+    this.hit.uHitDir.value.set(dir.x, dir.y, dir.z);
+    this.outward(dir, this.shieldDir);
+    this.pressVel += 15 * strength;
+    if (this.flashIn > 0) return;
+    this.flashIn = FLASH_GAP;
+    this.hit.uStrike.value = Math.min(1, 0.45 + 0.4 * strength);
+  }
+
   private listen() {
     const { sim, fx } = this;
     const at = new THREE.Vector3(), n = new THREE.Vector3();
@@ -379,6 +538,10 @@ export class CoreEntity {
         this.outward(h.dir, n);
         this.knockVel.addScaledVector(n, -0.35 * Math.min(1.6, h.speed / 2.5));
         this.flare = Math.max(this.flare, h.crit ? 0.5 : 0.25);
+        this.recoil(h.dir, Math.min(1.3, h.speed / 3.2) * (h.crit ? 1.25 : 1));
+      } else if (h.hand === null) {
+        // Vent bursts and beam-cracked weakpoints land as one blow; ordinary beam ticks do not.
+        this.recoil(h.dir, 0.9);
       }
     });
     sim.on('plateBreak', (p) => {
@@ -388,7 +551,7 @@ export class CoreEntity {
       fx.chunk(at, n, this.color.plate, 0.03, 0.55);
       if (Math.random() < 0.6) fx.chunk(at, n, this.color.plate, 0.016, 0.8);
       fx.burst(at, n, 5, this.color.hot, 0.9, 0.012, 0.7);
-      const gems = p.layer === 0 ? 1 : 2;
+      const gems = (p.layer === 0 ? 1 : 2) + (p.clean ? 1 : 0);
       for (let i = 0; i < gems; i++) fx.shard(at, n, this.color.accent, p.flight);
     });
     sim.on('reactorChip', (c) => {
@@ -404,6 +567,23 @@ export class CoreEntity {
       this.flare = 1;
       fx.ring(this.group.position, n.set(0, 1, 0), this.color.accent, 0.2, 1.1, 0.9, 0.12);
       fx.burst(this.group.position, n.set(0, 0, 0), 50, this.color.hot, 1.8, 0.016, 2, 0.9);
+    });
+    sim.on('beltBlock', (b) => {
+      this.beltGlow = 1;
+      this.belt.material.uniforms.uGlowAt!.value = Math.atan2(b.dir.x, b.dir.z) - sim.beltAngle;
+      if (this.sparkIn > 0) return;
+      this.sparkIn = 0.12;
+      fx.burst(this.surface(b.dir, at, BELT_RADIUS + 0.08), this.outward(b.dir, n), 6, this.color.hot, 1.3, 0.009, 1.2, 0.35);
+    });
+    sim.on('surgeStart', () => {
+      fx.ring(this.group.position, n.set(0, 1, 0), this.color.hot, 0.26, 0.8, 0.9, 0.08);
+      fx.ring(this.group.position, n.set(0, 0, 1), this.color.hot, 0.26, 0.6, 0.9, 0.08);
+      fx.burst(this.group.position, n.set(0, 0, 0), 30, this.color.hot, 1.4, 0.013, 2, 0.8);
+    });
+    sim.state.on('milestone', () => {
+      const gold = new THREE.Color(0xffd98a);
+      fx.ring(this.group.position, n.set(0, 1, 0), gold, 0.3, 1, 1.2, 0.05);
+      fx.burst(this.group.position, n.set(0, 1, 0), 24, gold, 1.2, 0.012, 1.4, 1.2);
     });
     sim.on('shieldHit', () => (this.shieldGlow = 1));
     sim.on('shieldUp', () => (this.shieldGlow = 1.5));
@@ -435,10 +615,52 @@ export class CoreEntity {
     this.color.accent.set(p.accent);
     this.color.plate.set(p.plateAlt);
     this.color.reactor.set(p.reactor);
+    const { reactor, mechanics } = this.sim.core.def, ru = this.reactor.material.uniforms;
+    ru.uShape!.value = reactor.shape;
+    ru.uSpikes!.value = reactor.spikes;
+    ru.uTwist!.value = reactor.twist;
+    ru.uBands!.value = reactor.bands;
+    this.beltOpen = 0;
+    if (mechanics.belt) this.configureBelt(mechanics.belt);
     this.rebuilt = true;
     this.imploded = false;
     this.showLayer();
     this.unfold = 1;
+  }
+
+  private configureBelt(belt: BeltDef) {
+    const u = this.belt.material.uniforms;
+    u.uSlabs!.value = Math.min(MAX_SLABS, belt.slabs);
+    u.uSpan!.value = (2 * Math.PI * belt.cover) / belt.slabs;
+    u.uHalf!.value = belt.halfHeight;
+  }
+
+  private updateHit(dt: number) {
+    const { uPress, uStrike, uSurge } = this.hit;
+    // Substeps keep the stiff spring stable at low frame rates.
+    for (let left = Math.min(dt, 0.1); left > 1e-6; left -= 1 / 120) {
+      const h = Math.min(left, 1 / 120);
+      this.pressVel += (-340 * uPress.value - 20 * this.pressVel) * h;
+      uPress.value = Math.min(1, Math.max(-0.4, uPress.value + this.pressVel * h));
+    }
+    this.flashIn = Math.max(0, this.flashIn - dt);
+    uStrike.value = Math.max(0, uStrike.value - dt * 4.5);
+    uSurge.value += ((this.sim.surge > 0 ? 1 : 0) - uSurge.value) * Math.min(1, dt * 4);
+  }
+
+  private updateBelt(dt: number) {
+    const { sim } = this;
+    const up = sim.core.def.mechanics.belt !== null && this.rebuilt && !sim.core.atReactor && this.assemble >= 1;
+    this.beltOpen = Math.min(1, Math.max(0, this.beltOpen + (up ? dt : -dt) / 0.8));
+    this.beltGlow = Math.max(0, this.beltGlow - dt * 4);
+    this.sparkIn = Math.max(0, this.sparkIn - dt);
+    this.belt.visible = this.beltOpen > 0.01 && !(sim.shattering && !this.rebuilt);
+    if (!this.belt.visible) return;
+    this.belt.rotation.y = sim.beltAngle;
+    const u = this.belt.material.uniforms;
+    u.uOpen!.value = 1 - (1 - this.beltOpen) ** 3;
+    u.uGlow!.value = this.beltGlow;
+    u.uTime!.value = this.time;
   }
 
   private showLayer() {
@@ -457,6 +679,7 @@ export class CoreEntity {
     this.time += dt;
     let event: 'implode' | null = null;
 
+    this.updateHit(dt);
     // Slow drift plus a springy recoil from punches.
     this.spin.rotation.y += dt * 0.06;
     this.knockVel.addScaledVector(this.knock, -220 * dt).multiplyScalar(Math.exp(-9 * dt));
@@ -472,7 +695,7 @@ export class CoreEntity {
     this.outer.u.uDim!.value = 0.55 + 0.45 * ease;
     this.exposed += ((core.atReactor ? 1 : 0) - this.exposed) * Math.min(1, dt * 5);
     let reactorR = REACTOR_REST + (REACTOR_EXPOSED - REACTOR_REST) * this.exposed;
-    let haloPower = 0.35 + 0.1 * Math.sin(this.time * 2) + this.flare * 0.5 + 0.35 * this.exposed;
+    let haloPower = 0.35 + 0.1 * Math.sin(this.time * 2) + this.flare * 0.5 + 0.35 * this.exposed + 0.3 * this.hit.uSurge.value;
     let reactorFlare = this.flare * 0.4;
 
     if (sim.shattering) {
@@ -513,9 +736,12 @@ export class CoreEntity {
     this.outer.u.uAssemble!.value = this.inner.u.uAssemble!.value = this.assemble;
 
     const flashing = !core.atReactor && this.outer.flash.some((f) => f > 0);
+    this.updateBelt(dt);
+    if (core.regrowing) this.dirty = true;
     if (!core.atReactor && this.rebuilt && (this.dirty || flashing)) {
       this.outer.sync(core.hp, core.plateMaxHp, dt);
-      this.dirty = flashing;
+      // One more pass after regrowth stops, to clear its glow.
+      this.dirty = flashing || core.regrowing;
     }
 
     this.outer.u.uTime!.value = this.inner.u.uTime!.value = this.time;
@@ -558,21 +784,24 @@ export class CoreEntity {
 
   private updateCrystals() {
     const list = this.sim.weakpoints;
+    const belt = this.beltOpen > 0.5 ? this.sim.core.def.mechanics.belt : null;
     let i = 0, f = 0;
     for (const w of list) {
       const grow = Math.min(1, w.age * 4) * Math.min(1, (WEAKPOINT.lifetime - w.age) * 2);
       const beat = 1 + 0.12 * Math.sin(this.time * 9 + w.id);
       tmpV.set(w.dir.x, w.dir.y, w.dir.z);
       const base = tmpQ.setFromUnitVectors(FORWARD, tmpV).clone();
+      // Fractures under the belt surface above it: slabs never hide a target the player is allowed to hit.
+      const lift = belt && Math.abs(w.dir.y) < belt.halfHeight + 0.12 ? BELT_RADIUS + 0.06 : 1.03;
       const size = 0.21 * grow;
-      tmpM.compose(tmpS.copy(tmpV).multiplyScalar(CORE_RADIUS * 1.045), base, new THREE.Vector3(size, size, size));
+      tmpM.compose(tmpS.copy(tmpV).multiplyScalar(CORE_RADIUS * (lift + 0.015)), base, new THREE.Vector3(size, size, size));
       this.fractures.setMatrixAt(f, tmpM);
       this.fractures.instanceColor!.setX(f++, w.age / WEAKPOINT.lifetime);
       for (let k = 0; k < 3; k++, i++) {
         const s = 0.02 * grow * (k === 0 ? 1.25 * beat : 0.75) * (1 + 0.5 * w.focus);
         const a = (k * 2.1) + w.id;
         tmpS.set(k ? Math.cos(a) * 0.022 : 0, k ? Math.sin(a) * 0.022 : 0, 0).applyQuaternion(base);
-        tmpS.addScaledVector(tmpV, CORE_RADIUS * 1.03);
+        tmpS.addScaledVector(tmpV, CORE_RADIUS * lift);
         tmpM.compose(tmpS, base, new THREE.Vector3(s, s, s));
         this.crystals.setMatrixAt(i, tmpM);
         const c = k === 0 ? 1 : 0.7;
