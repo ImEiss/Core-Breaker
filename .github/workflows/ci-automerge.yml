@@ -1,0 +1,86 @@
+name: CI and auto-merge
+
+# Tests every pull request into main and squash-merges the ones that pass.
+# To hold one back, keep it a draft. GitHub does not run this for a pull request that conflicts with
+# main, so those wait untouched until someone resolves the conflict and pushes.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # A newer push makes the older run pointless.
+    concurrency:
+      group: ci-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+      - run: npm run build
+
+  # Holds the write token, so it never checks out or runs code from the pull request.
+  merge:
+    needs: test
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write # to start the deploy
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      TESTED_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Squash-merge
+        id: merge
+        run: |
+          # Workflow changes need a person: GITHUB_TOKEN may not merge them, and they decide what this token does.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+          if grep -q '^\.github/' <<< "$files"; then
+            echo "::notice::This pull request changes .github/, so please merge it by hand."
+            exit 0
+          fi
+
+          for attempt in 1 2 3 4 5 6; do
+            read -r state draft mergeable < <(gh pr view "$PR" --repo "$REPO" --json state,isDraft,mergeable \
+              --jq '[.state, .isDraft, .mergeable] | join(" ")')
+            if [ "$state" != OPEN ] || [ "$draft" = true ]; then
+              echo "::notice::Not merging: the pull request is now closed, merged or a draft."
+              exit 0
+            fi
+            if [ "$mergeable" = CONFLICTING ]; then
+              echo "::error::Conflicts with main. Merge main into this branch and push; nothing was changed."
+              exit 1
+            fi
+            # The commit check refuses the merge if anything was pushed after the tests ran.
+            if [ "$mergeable" = MERGEABLE ] &&
+              gh pr merge "$PR" --repo "$REPO" --squash --match-head-commit "$TESTED_SHA"; then
+              echo "merged=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # GitHub is still working out mergeability, or main moved a moment ago.
+            sleep 10
+          done
+          echo "::error::Could not merge. Nothing was changed; re-run this job or push again."
+          exit 1
+
+      # Merges made with GITHUB_TOKEN do not fire push workflows. The deploy repeats all checks on main first,
+      # so two pull requests that only break together never reach the live game.
+      - name: Start the deploy
+        if: steps.merge.outputs.merged == 'true'
+        run: gh workflow run deploy.yml --repo "$REPO" --ref main

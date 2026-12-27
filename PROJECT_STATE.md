@@ -7,7 +7,7 @@
 - **Beam**: dual lasers with aim magnetism, heat, a sweet spot, vent burst on release, overheat lockout, weakpoint forks, shard magnet.
 - **Swarm**: up to 64 banking drones that fire in volleys, 4 ring saws, chain-lightning pylons, siphon. It grows up to 6x stronger (more with Idle Siphon) after about 12 s without a punch or beam, so hands-off play works.
 - **Prestige**: shatter animation, Dark Matter, twelve permanent upgrades. Idle Siphon also pays for time away, up to a cap.
-- **Milestones**: twelve, awarded automatically, each a small permanent bonus. A gold ring on the core marks one; **no text names it yet**.
+- **Milestones**: twelve, awarded automatically, each a small permanent bonus. A gold ring on the core marks one and the status arc above the core names it and its bonus for 2.5 seconds. The System page counts them.
 - **Impact effects**: fracture sparks, shockwave rings and shard trails that curve into the collector.
 - **Audio**: layered punches that vary in pitch, a chime that climbs with consecutive weakpoints (resets after 8 s), a laser hum that rises with heat, vent and overheat hisses, an ambience that swells with DPS, and a three-stage Core Shatter drop. A limiter keeps the mix from clipping.
 - **VR**: seated and standing layouts, recenter, controllers and hand tracking, haptics, poke and pointer console, deck that follows a standing player around the core.
@@ -17,7 +17,7 @@
 - **Saves**: every 10 s, on purchase, on leaving the page; export, import, reset. Format version 2; version 1 saves still load.
 - **Purchases**: scaffold only, see [Selling the full unlock](#selling-the-full-unlock). Everything is free and nothing is locked.
 - **PWA**: manifest, icons, offline cache, automatic VR when launched as an installed store app.
-- **CI**: tests and build on every pull request, deploy to GitHub Pages from `main`.
+- **CI**: every pull request into `main` is type-checked, tested and built, then squash-merged by itself when it passes, and the live game redeploys. Keep a pull request as a draft to hold it. Ones that conflict with `main`, change `.github/` or come from a fork wait for a person.
 
 ### Core tiers
 

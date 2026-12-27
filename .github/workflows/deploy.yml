@@ -3,7 +3,7 @@ name: Test, build and deploy
 on:
   push:
     branches: [main]
-  pull_request:
+  # Pull requests are tested by ci-automerge.yml, which also starts this after it merges one.
   workflow_dispatch:
 
 permissions:
