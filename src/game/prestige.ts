@@ -1,7 +1,7 @@
 import {
   SHATTER_RESETS_TREES, UPGRADES, clampFinite, darkMatterFor, memoryKeep, type Levels,
 } from '../config/balance';
-import type { SaveData } from './state';
+import { bonusOf, type SaveData } from './state';
 
 /** Choreography of a Core Shatter in seconds of real time. The simulation and the visuals share it. */
 export const SHATTER = {
@@ -21,6 +21,8 @@ export function levelsAfterShatter(levels: Levels): Levels {
     if (u.branch === 'meta') continue;
     next[u.id] = Math.floor(levels[u.id] * keep + 1e-9);
   }
+  next.k_velocity += levels.m_warp;
+  next.b_output += levels.m_warp;
   // Lasers stay unlocked for good: neither playstyle should ever be taken away.
   next.b_unlock = levels.b_unlock;
   next.s_drone = Math.max(next.s_drone, levels.m_echo);
@@ -29,12 +31,17 @@ export function levelsAfterShatter(levels: Levels): Levels {
 
 /** Apply a Core Shatter to the save in one step, so quitting mid-animation loses nothing. */
 export function applyShatter(s: SaveData): number {
-  const gained = darkMatterFor(s.tier);
+  const gained = Math.floor(clampFinite(darkMatterFor(s.tier) * bonusOf(s).dark));
+  const { stats } = s;
+  const seconds = stats.playTime - stats.coreStart;
+  if (seconds > 0 && (stats.fastestCore === 0 || seconds < stats.fastestCore)) stats.fastestCore = seconds;
+  // The next clock starts once the new core has assembled.
+  stats.coreStart = stats.playTime + SHATTER.total;
   s.dark = clampFinite(s.dark + gained);
   s.levels = levelsAfterShatter(s.levels);
   s.shards = 0;
   s.tier += 1;
   s.core = null;
-  s.stats.shatters += 1;
+  stats.shatters += 1;
   return gained;
 }

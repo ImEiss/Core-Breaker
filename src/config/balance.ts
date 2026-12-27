@@ -3,6 +3,10 @@
  * file must never import Three.js or touch the DOM, so Vitest can simulate the
  * whole economy headlessly.
  */
+import { NO_BONUS, type Bonus } from './milestones';
+import { themeFor, type PlateStyle, type ReactorStyle, type TierMechanics, type TierPalette } from './tiers';
+
+export type { TierPalette } from './tiers';
 
 // ---------------------------------------------------------------- upgrades
 
@@ -12,7 +16,8 @@ export type UpgradeId =
   | 'k_velocity' | 'k_shock' | 'k_combo' | 'k_crit'
   | 'b_unlock' | 'b_output' | 'b_split' | 'b_surge' | 'b_magnet'
   | 's_drone' | 's_saw' | 's_pylon' | 's_siphon'
-  | 'm_power' | 'm_yield' | 'm_memory' | 'm_sight' | 'm_echo';
+  | 'm_power' | 'm_yield' | 'm_memory' | 'm_sight' | 'm_echo'
+  | 'm_respawn' | 'm_crit' | 'm_overclock' | 'm_idle' | 'm_warp' | 'm_surge' | 'm_legacy';
 
 export type Levels = Record<UpgradeId, number>;
 
@@ -131,6 +136,41 @@ export const UPGRADES: readonly UpgradeDef[] = [
     desc: 'Begin every core with drones', baseCost: 7, growth: 2.0, max: 8,
     effect: (l) => `${l} drones`,
   },
+  {
+    id: 'm_respawn', branch: 'meta', name: 'Fault Cadence',
+    desc: 'Weakpoints return sooner', baseCost: 8, growth: 2.8, max: 8,
+    effect: (l) => `${pct(respawnRate(l) - 1)} faster`,
+  },
+  {
+    id: 'm_crit', branch: 'meta', name: 'Kinetic Crit Surge',
+    desc: 'Permanent crit chance and damage', baseCost: 9, growth: 2.8, max: 8,
+    effect: (l) => `+${pct(META_CRIT.chance * l)} / +x${(META_CRIT.mult * l).toFixed(2)}`,
+  },
+  {
+    id: 'm_overclock', branch: 'meta', name: 'Thermal Overclock',
+    desc: 'Hotter, wider sweet spot for lasers', baseCost: 9, growth: 2.8, max: 8,
+    effect: (l) => `+x${(OVERCLOCK.mult * l).toFixed(2)} hot`,
+  },
+  {
+    id: 'm_idle', branch: 'meta', name: 'Idle Siphon',
+    desc: 'Swarm surges when you rest, mines while away', baseCost: 10, growth: 2.6, max: 8,
+    effect: (l) => (l === 0 ? 'off' : `x${autonomy(l).toFixed(1)} resting / ${offlineHours(l)}h away`),
+  },
+  {
+    id: 'm_warp', branch: 'meta', name: 'Warp Start',
+    desc: 'Begin every core with weapon levels', baseCost: 12, growth: 3.4, max: 4,
+    effect: (l) => `+${l} Velocity, +${l} Beam`,
+  },
+  {
+    id: 'm_surge', branch: 'meta', name: 'Surge Resonance',
+    desc: 'Longer, richer Fracture Surges (tier 3+)', baseCost: 30, growth: 2.8, max: 8,
+    effect: (l) => `+${pct(SURGE_META.yield * l)} shards, +${(SURGE_META.seconds * l).toFixed(1)}s`,
+  },
+  {
+    id: 'm_legacy', branch: 'meta', name: 'Stellar Legacy',
+    desc: 'Every milestone bonus counts for more', baseCost: 40, growth: 3, max: 6,
+    effect: (l) => mult(legacyStrength(l)),
+  },
 ];
 
 export const UPGRADE_BY_ID = Object.fromEntries(UPGRADES.map((u) => [u.id, u])) as Record<UpgradeId, UpgradeDef>;
@@ -216,6 +256,8 @@ export const SWARM = {
   sawTick: 0.2,
   pylonDamage: 60,
   pylonInterval: 2.2,
+  /** Weapon levels each drone, saw or pylon level stands in for when no weapon tree is ahead. */
+  sync: 1,
   /** Vacuum flight time in seconds, before Auto-Siphon. */
   flightTime: 1.5,
 } as const;
@@ -225,6 +267,7 @@ export const droneDps = (l: number) => (l === 0 ? 0 : SWARM.droneDps * l * 1.07 
 export const sawDps = (l: number) => (l === 0 ? 0 : SWARM.sawDps * l * 1.2 ** (l - 1));
 export const pylonDamage = (l: number) => (l === 0 ? 0 : SWARM.pylonDamage * 1.32 ** (l - 1));
 export const pylonChain = (l: number) => (l === 0 ? 0 : Math.min(10, 2 + l));
+export const swarmSync = (l: Levels) => SWARM.sync * (l.s_drone + l.s_saw + l.s_pylon);
 export const siphonYield = (l: number) => 1 + 0.12 * l;
 export const siphonFlight = (l: number) => SWARM.flightTime / (1 + 0.12 * l);
 
@@ -236,19 +279,12 @@ export const WEAKPOINT = {
   max: 4,
   baseMult: 5,
 } as const;
+/** Clusters open less often than single weakpoints, so three at once is not three times the income. */
+export const clusterInterval = (size: number) => 1 + 0.5 * (size - 1);
 export const weakpointMult = (l: number) => WEAKPOINT.baseMult + 0.8 * l;
 export const weakpointInterval = (l: number) => WEAKPOINT.interval / (1 + 0.12 * l);
 
 // ---------------------------------------------------------------- core tiers
-
-export interface TierPalette {
-  plate: number;
-  plateAlt: number;
-  hot: number;
-  reactor: number;
-  accent: number;
-  sky: number;
-}
 
 export interface TierDef {
   tier: number;
@@ -268,58 +304,10 @@ export interface TierDef {
   shieldPhases: number;
   /** Plate height jitter: rough rock to machined armor. */
   roughness: number;
+  plateStyle: PlateStyle;
+  reactor: ReactorStyle;
+  mechanics: TierMechanics;
   darkMatter: number;
-}
-
-interface TierTheme {
-  name: string;
-  palette: TierPalette;
-  roughness: number;
-}
-
-const THEMES: TierTheme[] = [
-  {
-    name: 'Basalt Geode', roughness: 1,
-    palette: { plate: 0x4a4458, plateAlt: 0x6b5a72, hot: 0xff6a2b, reactor: 0xff9a4d, accent: 0xffb27a, sky: 0x2a1530 },
-  },
-  {
-    name: 'Cobalt Bastion', roughness: 0.25,
-    palette: { plate: 0x1e4a9e, plateAlt: 0x3b7be0, hot: 0x5df0ff, reactor: 0x8ae9ff, accent: 0x6fd0ff, sky: 0x0b2350 },
-  },
-  {
-    name: 'Solar Relic', roughness: 0.55,
-    palette: { plate: 0x8a5a14, plateAlt: 0xd79a2b, hot: 0xfff0a0, reactor: 0xffe27a, accent: 0xffd34d, sky: 0x3a2208 },
-  },
-  {
-    name: 'Void Singularity', roughness: 0.8,
-    palette: { plate: 0x241038, plateAlt: 0x4c1f7a, hot: 0xff4df0, reactor: 0xc77dff, accent: 0xd98bff, sky: 0x1c0634 },
-  },
-];
-
-const DEEP_PREFIX = ['Emerald', 'Crimson', 'Glacial', 'Abyssal', 'Prismatic', 'Obsidian'];
-const DEEP_NOUN = ['Monolith', 'Leviathan', 'Crucible', 'Paradox', 'Reliquary'];
-const DEEP_HUE = [0.42, 0.98, 0.54, 0.66, 0.86, 0.08];
-
-function hslHex(h: number, s: number, l: number): number {
-  const f = (n: number) => {
-    const k = (n + h * 12) % 12;
-    return Math.round(255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
-  };
-  return (f(0) << 16) | (f(8) << 8) | f(4);
-}
-
-function themeFor(tier: number): TierTheme {
-  if (tier <= THEMES.length) return THEMES[tier - 1]!;
-  const n = tier - THEMES.length - 1;
-  const h = (DEEP_HUE[n % DEEP_HUE.length]! + 0.03 * Math.floor(n / DEEP_HUE.length)) % 1;
-  return {
-    name: `${DEEP_PREFIX[n % DEEP_PREFIX.length]} ${DEEP_NOUN[n % DEEP_NOUN.length]} ${tier}`,
-    roughness: 0.3 + 0.6 * ((n * 0.37) % 1),
-    palette: {
-      plate: hslHex(h, 0.55, 0.22), plateAlt: hslHex(h, 0.6, 0.42), hot: hslHex((h + 0.12) % 1, 1, 0.72),
-      reactor: hslHex((h + 0.06) % 1, 1, 0.75), accent: hslHex(h, 0.9, 0.7), sky: hslHex(h, 0.7, 0.11),
-    },
-  };
 }
 
 export const TIER_SCALING = {
@@ -329,8 +317,10 @@ export const TIER_SCALING = {
   reactorYield: 5000,
   /** Growth per tier up to `lateTier`, then a gentler slope Dark Matter can keep pace with forever. */
   hpGrowth: 5.6,
+  /** Extra HP per tier between these two, while the capped Dark Matter upgrades fill up. */
+  surplus: { from: 7, to: 12, growth: 1.1 },
   yieldGrowth: 4.4,
-  lateTier: 10,
+  lateTier: 12,
   hpGrowthLate: 3.8,
   yieldGrowthLate: 3.8,
   darkBase: 12,
@@ -347,7 +337,8 @@ export function tierDef(tier: number): TierDef {
   const t = Math.max(1, Math.floor(tier));
   const theme = themeFor(t);
   const s = TIER_SCALING;
-  const hp = tierScale(t, s.hpGrowth, s.hpGrowthLate);
+  const surplus = s.surplus.growth ** Math.max(0, Math.min(t, s.surplus.to) - s.surplus.from + 1);
+  const hp = clampFinite(tierScale(t, s.hpGrowth, s.hpGrowthLate) * surplus);
   const yld = tierScale(t, s.yieldGrowth, s.yieldGrowthLate);
   const layers = t >= 3 ? 4 : 3;
   return {
@@ -362,6 +353,9 @@ export function tierDef(tier: number): TierDef {
     shieldFraction: t === 1 ? 0 : Math.min(0.3, 0.1 + 0.04 * (t - 2)),
     shieldPhases: t >= 4 ? 2 : t >= 2 ? 1 : 0,
     roughness: theme.roughness,
+    plateStyle: theme.plateStyle,
+    reactor: theme.reactor,
+    mechanics: theme.mechanics,
     darkMatter: darkMatterFor(t),
   };
 }
@@ -381,6 +375,41 @@ export const SHIELD = {
 export const META_POWER = 1.6;
 export const META_YIELD = 1.5;
 export const memoryKeep = (l: number) => 0.03 * l;
+export const respawnRate = (l: number) => 1 + 0.1 * l;
+/** Per level. Crit and Overclock are priced alike and worth about the same, so neither weapon pulls ahead. */
+export const META_CRIT = { chance: 0.02, mult: 0.1 } as const;
+export const OVERCLOCK = { mult: 0.1, start: 0.012, burst: 0.2 } as const;
+export const SURGE_META = { yield: 0.1, seconds: 0.5 } as const;
+export const legacyStrength = (l: number) => 1 + 0.25 * l;
+
+export const IDLE = {
+  /** Seconds without a punch or a beam before the swarm takes over, then seconds to full strength. */
+  restDelay: 6,
+  restRamp: 6,
+  /** Swarm damage multiplier at full strength, before and per Idle Siphon level. */
+  autonomy: 6,
+  autonomyPerLevel: 0.5,
+  /** Share of live swarm income earned while away, per level. */
+  efficiency: 0.05,
+  /** Most a single absence can pay, per level, as a share of everything the current core holds. */
+  cap: 0.03,
+  /** Shorter gaps are reloads, not absences. */
+  minSeconds: 60,
+} as const;
+export const autonomy = (l: number) => IDLE.autonomy + IDLE.autonomyPerLevel * l;
+export const offlineHours = (l: number) => (l === 0 ? 0 : 1 + l);
+
+/** Shards the swarm mined while the game was closed. Capped, so a long weekend is a head start and not a skip. */
+export function offlineShards(levels: Levels, stats: Stats, tier: number, seconds: number): number {
+  const l = levels.m_idle;
+  if (l <= 0 || !(seconds >= IDLE.minSeconds)) return 0;
+  const def = tierDef(tier);
+  const dps = stats.droneDps + stats.sawDps + (stats.pylonDamage * stats.pylonChain) / SWARM.pylonInterval;
+  const perDamage = def.layerYield[0]! / def.layerHp[0]!;
+  const earned = dps * perDamage * Math.min(seconds, offlineHours(l) * 3600) * IDLE.efficiency * l;
+  const held = def.layerYield.reduce((a, b) => a + b, def.reactorYield);
+  return Math.floor(clampFinite(Math.min(earned, held * IDLE.cap * l) * stats.yieldMult));
+}
 
 export function darkMatterFor(tier: number): number {
   return Math.floor(clampFinite(TIER_SCALING.darkBase * TIER_SCALING.darkGrowth ** (tier - 1)));
@@ -422,39 +451,49 @@ export interface Stats {
   flightTime: number;
   weakMult: number;
   weakInterval: number;
+  /** Swarm damage multiplier while the player rests. */
+  autonomy: number;
+  /** Added to a Fracture Surge's shard multiplier and length. */
+  surgeYield: number;
+  surgeSeconds: number;
 }
 
-export function computeStats(l: Levels): Stats {
-  const power = META_POWER ** l.m_power;
-  // The swarm inherits part of whichever weapon tree is stronger.
-  const inherit = (POWER_PER_LEVEL ** Math.max(l.k_velocity, l.b_output)) ** 0.6;
+/** `bonus` is what milestones add; without it you get the upgrades alone. */
+export function computeStats(l: Levels, bonus: Readonly<Bonus> = NO_BONUS): Stats {
+  const power = META_POWER ** l.m_power * bonus.power;
+  const swarm = power * bonus.swarm;
+  // The swarm inherits part of the strongest tree. Its own size counts too, so a hands-off player is slower, not stuck.
+  const inherit = (POWER_PER_LEVEL ** Math.max(l.k_velocity, l.b_output, swarmSync(l))) ** 0.6;
   const f = clampFinite;
   return {
-    punchDamage: f(PUNCH.baseDamage * POWER_PER_LEVEL ** l.k_velocity * power),
-    critChance: critChance(l.k_crit),
-    critMult: critMult(l.k_crit),
+    punchDamage: f(PUNCH.baseDamage * POWER_PER_LEVEL ** l.k_velocity * power * bonus.punch),
+    critChance: critChance(l.k_crit) + META_CRIT.chance * l.m_crit,
+    critMult: critMult(l.k_crit) + META_CRIT.mult * l.m_crit,
     comboPerStack: comboPerStack(l.k_combo),
     comboMax: comboMaxStacks(l.k_combo),
     shockFraction: shockFraction(l.k_shock),
     lasers: l.b_unlock > 0,
-    beamDps: f(BEAM.baseDps * POWER_PER_LEVEL ** l.b_output * power),
-    sweetMult: sweetMult(l.b_surge),
-    sweetStart: sweetStart(l.b_surge),
-    burstSeconds: burstSeconds(l.b_surge),
+    beamDps: f(BEAM.baseDps * POWER_PER_LEVEL ** l.b_output * power * bonus.beam),
+    sweetMult: sweetMult(l.b_surge) + OVERCLOCK.mult * l.m_overclock,
+    sweetStart: sweetStart(l.b_surge) - OVERCLOCK.start * l.m_overclock,
+    burstSeconds: burstSeconds(l.b_surge) + OVERCLOCK.burst * l.m_overclock,
     splitFraction: splitFraction(l.b_split),
     magnetBonus: magnetBonus(l.b_magnet),
     magnetAngle: magnetAngle(l.b_magnet),
     drones: l.s_drone,
-    droneDps: f(droneDps(l.s_drone) * power * inherit),
+    droneDps: f(droneDps(l.s_drone) * swarm * inherit),
     saws: Math.min(4, l.s_saw),
-    sawDps: f(sawDps(l.s_saw) * power * inherit),
+    sawDps: f(sawDps(l.s_saw) * swarm * inherit),
     pylons: l.s_pylon === 0 ? 0 : Math.min(4, 1 + Math.floor(l.s_pylon / 2)),
-    pylonDamage: f(pylonDamage(l.s_pylon) * power * inherit),
+    pylonDamage: f(pylonDamage(l.s_pylon) * swarm * inherit),
     pylonChain: pylonChain(l.s_pylon),
-    yieldMult: f(siphonYield(l.s_siphon) * META_YIELD ** l.m_yield),
+    yieldMult: f(siphonYield(l.s_siphon) * META_YIELD ** l.m_yield * bonus.yield),
     flightTime: siphonFlight(l.s_siphon),
     weakMult: weakpointMult(l.m_sight),
-    weakInterval: weakpointInterval(l.m_sight),
+    weakInterval: weakpointInterval(l.m_sight) / respawnRate(l.m_respawn),
+    autonomy: autonomy(l.m_idle),
+    surgeYield: SURGE_META.yield * l.m_surge,
+    surgeSeconds: SURGE_META.seconds * l.m_surge,
   };
 }
 

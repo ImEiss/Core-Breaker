@@ -40,7 +40,12 @@ export class CoreModel {
   shieldMax = 0;
   shieldPhasesLeft = 0;
   reactorHp: number;
+  /** True while any plate is knitting back together. */
+  regrowing = false;
   private idle = 0;
+  /** Per plate: seconds since the last hit, and HP regrown so far. */
+  private rested: Float64Array = new Float64Array(0);
+  private regrown: Float64Array = new Float64Array(0);
 
   constructor(tier: number) {
     this.def = tierDef(tier);
@@ -75,6 +80,7 @@ export class CoreModel {
       this.faces = [];
       this.hp = new Float64Array(0);
       this.alive = 0;
+      this.regrowing = false;
       this.shield = this.shieldMax = this.shieldPhasesLeft = 0;
       return;
     }
@@ -82,6 +88,9 @@ export class CoreModel {
     this.plateMaxHp = this.def.layerHp[layer]! / this.faces.length;
     this.hp = new Float64Array(this.faces.length).fill(this.plateMaxHp);
     this.alive = this.faces.length;
+    this.rested = new Float64Array(this.faces.length);
+    this.regrown = new Float64Array(this.faces.length);
+    this.regrowing = false;
     this.shieldMax = this.def.layerHp[layer]! * this.def.shieldFraction;
     this.shieldPhasesLeft = this.def.shieldPhases;
     this.shield = 0;
@@ -120,11 +129,33 @@ export class CoreModel {
     return out;
   }
 
-  /** Shield-only upkeep. Recovery only happens while nothing is hitting it. */
+  /** True when a plate never got the chance to regrow: finished in one go. */
+  brokeClean(index: number): boolean {
+    return this.def.mechanics.crust !== null && this.regrown[index] === 0;
+  }
+
+  /** Shield and crust upkeep. Each recovers only where nothing is hitting it. */
   update(dt: number) {
     this.idle += dt;
     if (this.shield > 0 && this.shield < this.shieldMax && this.idle > SHIELD.regenDelay) {
       this.shield = Math.min(this.shieldMax, this.shield + this.shieldMax * SHIELD.regenPerSecond * dt);
+    }
+    this.regrow(dt);
+  }
+
+  private regrow(dt: number) {
+    const crust = this.def.mechanics.crust;
+    this.regrowing = false;
+    if (!crust) return;
+    const max = this.plateMaxHp;
+    for (let i = 0; i < this.hp.length; i++) {
+      const hp = this.hp[i]!;
+      if (hp <= 0 || hp >= max || (this.rested[i]! += dt) < crust.delay) continue;
+      const heal = Math.min(max * crust.perSecond * dt, max - hp, max * crust.budget - this.regrown[i]!);
+      if (heal <= 0) continue;
+      this.hp[i] = hp + heal;
+      this.regrown[i]! += heal;
+      this.regrowing = true;
     }
   }
 
@@ -164,6 +195,7 @@ export class CoreModel {
       if (i < 0) break;
       const d = Math.min(left, this.hp[i]!);
       this.hp[i] = this.hp[i]! - d;
+      this.rested[i] = 0;
       left -= d;
       r.dealt += d;
       // Treat rounding dust as broken, so a plate can never linger at 1e-12 HP.

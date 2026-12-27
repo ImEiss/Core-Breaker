@@ -1,4 +1,4 @@
-import { BEAM, PUNCH, SWARM, WEAKPOINT, clampFinite, speedFactor, type UpgradeId } from '../config/balance';
+import { BEAM, IDLE, PUNCH, SWARM, WEAKPOINT, clampFinite, clusterInterval, speedFactor, type UpgradeId } from '../config/balance';
 import { CoreModel, type DamageReport, type DamageSource } from './coreModel';
 import { Emitter } from './events';
 import { SHATTER, applyShatter } from './prestige';
@@ -18,7 +18,7 @@ export interface Weakpoint {
 /** All directions are unit vectors in the core's own (rotating) space. */
 export interface SimEvents {
   hit: { source: DamageSource; dir: Vec3; amount: number; crit: boolean; weak: boolean; speed: number; hand: Hand | null };
-  plateBreak: { index: number; layer: number; dir: Vec3; value: number; flight: number };
+  plateBreak: { index: number; layer: number; dir: Vec3; value: number; flight: number; clean: boolean };
   reactorChip: { dir: Vec3; value: number; flight: number };
   layerBreak: { layer: number; atReactor: boolean };
   shieldHit: { dir: Vec3 };
@@ -27,6 +27,10 @@ export interface SimEvents {
   weakSpawn: Weakpoint;
   weakShatter: { dir: Vec3; source: DamageSource };
   shockwave: { dir: Vec3 };
+  /** An armored belt slab took the hit. */
+  beltBlock: { dir: Vec3 };
+  surgeStart: { seconds: number };
+  surgeEnd: void;
   sweetSpot: void;
   burst: { dir: Vec3; amount: number };
   overheat: void;
@@ -54,6 +58,12 @@ export class GameSim extends Emitter<SimEvents> {
   overheated = 0;
   /** Seconds into the Core Shatter, or -1 while playing. */
   shatterTime = -1;
+  /** Rotation of the armored belt about the core's axis, in radians. */
+  beltAngle = 0;
+  /** Seconds left in the current Fracture Surge, 0 outside one. */
+  surge = 0;
+  /** Seconds since the player last punched or fired. */
+  resting = 0;
   /** Direction from the core to the player; seated weakpoints stay on this side. */
   playerDir: Vec3 = { x: 0, y: 0, z: 1 };
   /** Aim of each hand while its beam is on the core. */
@@ -70,6 +80,7 @@ export class GameSim extends Emitter<SimEvents> {
   private pylonTimer = 0;
   private weakTimer = 2.5;
   private weakId = 0;
+  private surgeTimer = 0;
   private wasFiring = false;
   private lastAim: Vec3 = { x: 0, y: 0, z: 1 };
   private wasSweet = false;
@@ -80,6 +91,7 @@ export class GameSim extends Emitter<SimEvents> {
     super();
     this.core = CoreModel.restore(state.data.tier, state.data.core);
     this.resetChip();
+    this.resetRhythm();
   }
 
   get shattering() {
@@ -91,6 +103,27 @@ export class GameSim extends Emitter<SimEvents> {
   /** Damage bonus from the current streak, e.g. 0.4 for +40%. */
   get comboBonus() {
     return this.combo * this.state.derived.comboPerStack;
+  }
+
+  /** Weakpoint damage multiplier right now, Fracture Surge included. */
+  get weakMult() {
+    const surge = this.core.def.mechanics.surge;
+    return this.state.derived.weakMult * (this.surge > 0 && surge ? surge.weakMult : 1);
+  }
+
+  /** Whether an armored belt slab covers this direction. The reactor has no belt. */
+  beltCovers(dir: Vec3): boolean {
+    const belt = this.core.def.mechanics.belt;
+    if (!belt || this.core.atReactor || Math.abs(dir.y) > belt.halfHeight) return false;
+    const turns = ((Math.atan2(dir.x, dir.z) - this.beltAngle) / (2 * Math.PI)) * belt.slabs;
+    // Slabs are centered on whole numbers.
+    return Math.abs(turns - Math.round(turns)) < belt.cover / 2;
+  }
+
+  /** Swarm damage multiplier: 1 beside an active player, rising to `derived.autonomy` while they rest. */
+  get autonomy() {
+    const k = Math.min(1, Math.max(0, (this.resting - IDLE.restDelay) / IDLE.restRamp));
+    return 1 + (this.state.derived.autonomy - 1) * k;
   }
 
   save(): SaveData {
@@ -107,6 +140,7 @@ export class GameSim extends Emitter<SimEvents> {
     this.shatterTime = -1;
     this.core = CoreModel.restore(data.tier, data.core);
     this.resetChip();
+    this.resetRhythm();
     this.state.refresh();
     this.emit('coreReady', { tier: data.tier });
   }
@@ -124,6 +158,7 @@ export class GameSim extends Emitter<SimEvents> {
     const s = this.state.derived;
     const dir = normalize(rawDir);
     this.state.data.stats.punches++;
+    this.resting = 0;
 
     let amount = s.punchDamage * speedFactor(speed) * (1 + this.comboBonus);
     const crit = speed >= PUNCH.critSpeed || this.rng() < s.critChance;
@@ -137,7 +172,7 @@ export class GameSim extends Emitter<SimEvents> {
 
     const wp = this.findWeakpoint(dir, PUNCH.weakpointReach);
     if (wp) {
-      amount *= s.weakMult;
+      amount *= this.weakMult;
       this.breakWeakpoint(wp, 'punch');
       if (s.shockFraction > 0 && !this.core.atReactor) {
         this.emit('shockwave', { dir: wp.dir });
@@ -183,6 +218,7 @@ export class GameSim extends Emitter<SimEvents> {
 
     if (this.combo > 0 && (this.comboTimer -= dt) <= 0) this.combo = 0;
     this.core.update(dt);
+    this.updateRhythm(dt);
     this.updateWeakpoints(dt);
     this.updateBeams(dt);
     if (!this.shattering) this.updateSwarm(dt);
@@ -203,6 +239,27 @@ export class GameSim extends Emitter<SimEvents> {
     this.emit('collect', { value: landed });
   }
 
+  private updateRhythm(dt: number) {
+    const { belt, surge } = this.core.def.mechanics;
+    if (belt) this.beltAngle = (this.beltAngle + belt.spin * dt) % (2 * Math.PI);
+    if (!surge) return;
+    if (this.surge > 0) {
+      this.surge = Math.max(0, this.surge - dt);
+      if (this.surge === 0) this.emit('surgeEnd', undefined);
+    } else if ((this.surgeTimer -= dt) <= 0) {
+      this.surgeTimer = surge.every;
+      this.surge = surge.duration + this.state.derived.surgeSeconds;
+      // A surge with nothing to strike would be a letdown.
+      this.weakTimer = 0;
+      this.emit('surgeStart', { seconds: this.surge });
+    }
+  }
+
+  private resetRhythm() {
+    this.surge = 0;
+    this.surgeTimer = this.core.def.mechanics.surge?.every ?? 0;
+  }
+
   private updateWeakpoints(dt: number) {
     for (let i = this.weakpoints.length - 1; i >= 0; i--) {
       const w = this.weakpoints[i]!;
@@ -211,18 +268,21 @@ export class GameSim extends Emitter<SimEvents> {
       if (w.age > WEAKPOINT.lifetime) this.weakpoints.splice(i, 1);
     }
     if ((this.weakTimer -= dt) > 0) return;
-    this.weakTimer = this.state.derived.weakInterval * (0.8 + 0.4 * this.rng());
-    if (this.weakpoints.length < WEAKPOINT.max) this.spawnWeakpoint();
+    const { cluster } = this.core.def.mechanics;
+    this.weakTimer = this.state.derived.weakInterval * clusterInterval(cluster) * (0.8 + 0.4 * this.rng());
+    // Clusters pack closer together, otherwise they would not fit in the arc a seated player can reach.
+    const spacing = cluster > 1 ? 0.87 : 0.7;
+    for (let i = 0; i < cluster && this.weakpoints.length < WEAKPOINT.max; i++) this.spawnWeakpoint(spacing);
   }
 
-  private spawnWeakpoint() {
+  private spawnWeakpoint(spacing: number) {
     const seated = this.state.data.settings.mode === 'seated';
     let dir = randomDir(this.rng);
     for (let tries = 0; tries < 24; tries++) {
       // Seated players only get fractures they can reach without leaning. Standing gets the full sphere,
       // minus the very bottom.
       const reachable = seated ? dot(dir, this.playerDir) > 0.55 : dir.y > -0.6;
-      if (reachable && this.weakpoints.every((w) => dot(w.dir, dir) < 0.7)) break;
+      if (reachable && this.weakpoints.every((w) => dot(w.dir, dir) < spacing)) break;
       dir = randomDir(this.rng);
       if (tries === 23) dir = { ...this.playerDir };
     }
@@ -319,14 +379,16 @@ export class GameSim extends Emitter<SimEvents> {
     const s = this.state.derived;
     this.breakWeakpoint(w, 'beam');
     // A cracked fracture is worth about half a second of fully focused beams, times the weakpoint bonus.
-    this.strike(w.dir, s.beamDps * 0.8 * s.weakMult, 'beam', { crit: true, weak: true, speed: 0, hand: null });
+    this.strike(w.dir, s.beamDps * 0.8 * this.weakMult, 'beam', { crit: true, weak: true, speed: 0, hand: null });
   }
 
   private updateSwarm(dt: number) {
     const s = this.state.derived;
+    this.resting = this.firing[0] || this.firing[1] ? 0 : this.resting + dt;
+    const auto = this.autonomy;
     if (s.drones > 0 && (this.droneTimer += dt) >= SWARM.droneTick) {
       const volleys = Math.min(3, s.drones);
-      const each = (s.droneDps * this.droneTimer) / volleys;
+      const each = (s.droneDps * auto * this.droneTimer) / volleys;
       this.droneTimer = 0;
       for (let i = 0; i < volleys && !this.shattering; i++) {
         const dir = randomDir(this.rng);
@@ -339,7 +401,7 @@ export class GameSim extends Emitter<SimEvents> {
       if ((this.sawTimer += dt) >= SWARM.sawTick) {
         const dir = { x: Math.cos(this.sawAngle), y: 0.25 * Math.sin(this.sawAngle * 0.37), z: Math.sin(this.sawAngle) };
         this.emit('sawBite', { dir });
-        this.strike(normalize(dir), s.sawDps * this.sawTimer, 'swarm', null);
+        this.strike(normalize(dir), s.sawDps * auto * this.sawTimer, 'swarm', null);
         this.sawTimer = 0;
       }
     }
@@ -353,7 +415,7 @@ export class GameSim extends Emitter<SimEvents> {
         dirs.push(pick >= 0 ? this.core.faces[pick]!.dir : randomDir(this.rng));
       }
       this.emit('lightning', { dirs });
-      for (const d of dirs) this.strike(d, s.pylonDamage, 'swarm', null);
+      for (const d of dirs) this.strike(d, s.pylonDamage * auto, 'swarm', null);
     }
   }
 
@@ -363,7 +425,12 @@ export class GameSim extends Emitter<SimEvents> {
     show: { crit: boolean; weak: boolean; speed: number; hand: Hand | null } | null,
   ) {
     if (this.shattering) return;
+    if (!show?.weak && this.beltCovers(dir)) {
+      amount *= this.core.def.mechanics.belt!.pass;
+      this.emit('beltBlock', { dir });
+    }
     const layer = this.core.layer;
+    const crust = this.core.def.mechanics.crust;
     const plateYield = this.core.plateYield;
     const report: DamageReport = this.core.damage(dir, clampFinite(amount), source);
     if (show) this.emit('hit', { source, dir, amount: clampFinite(amount), ...show });
@@ -372,8 +439,9 @@ export class GameSim extends Emitter<SimEvents> {
 
     for (const index of report.broken) {
       const plate = this.core.faces[index]!.dir;
-      const earned = this.earn(plateYield, plate);
-      this.emit('plateBreak', { index, layer, dir: plate, ...earned });
+      const clean = this.core.brokeClean(index);
+      const earned = this.earn(clean && crust ? plateYield * (1 + crust.burstBonus) : plateYield, plate);
+      this.emit('plateBreak', { index, layer, dir: plate, clean, ...earned });
     }
     if (report.shieldRaised) this.emit('shieldUp', undefined);
 
@@ -399,7 +467,8 @@ export class GameSim extends Emitter<SimEvents> {
 
   private earn(base: number, dir: Vec3): { value: number; flight: number } {
     const s = this.state.derived;
-    let value = base * s.yieldMult;
+    const surge = this.core.def.mechanics.surge;
+    let value = base * s.yieldMult * (this.surge > 0 && surge ? surge.yieldMult + s.surgeYield : 1);
     let flight = s.flightTime * (0.85 + 0.3 * this.rng());
     const reach = Math.cos(s.magnetAngle);
     if (s.magnetBonus > 0 && this.beams.some((b) => b && dot(b, dir) >= reach)) {
@@ -427,6 +496,7 @@ export class GameSim extends Emitter<SimEvents> {
     const dark = applyShatter(this.state.data);
     this.core = new CoreModel(this.state.data.tier);
     this.resetChip();
+    this.resetRhythm();
     this.state.refresh();
     this.emit('shatter', { tier, dark });
   }
