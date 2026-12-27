@@ -5,13 +5,16 @@
 - **Core loop**: punch, collect shards, buy, break the armor layers and a reactor, Core Shatter, next tier. Tiers 1 to 8 are authored, see [Core tiers](#core-tiers); later tiers are generated without limit.
 - **Kinetic**: velocity-scaled punches with swept contact, crits, combo streak, shockwave.
 - **Beam**: dual lasers with aim magnetism, heat, a sweet spot, vent burst on release, overheat lockout, weakpoint forks, shard magnet.
-- **Swarm**: up to 64 banking drones that fire in volleys, 4 ring saws, chain-lightning pylons, siphon. It grows up to 6x stronger (more with Idle Siphon) after about 12 s without a punch or beam, so hands-off play works.
-- **Prestige**: shatter animation, Dark Matter, twelve permanent upgrades. Idle Siphon also pays for time away, up to a cap.
+- **Swarm**: up to 64 banking drones that fire in volleys, 4 ring saws, chain-lightning pylons, siphon. It grows up to 2x stronger (more with Idle Siphon) after about 12 s without a punch or beam, so hands-off play works.
+- **Prestige**: shatter animation, Dark Matter, twelve permanent upgrades. Every Core Shatter is the prestige and moves up one tier; only a save reset returns to tier 1. The Dark Matter page shows the exact payout, how much of the core is broken, and the damage multiplier now and after spending. Idle Siphon also pays for time away, up to a cap.
 - **Milestones**: twelve, awarded automatically, each a small permanent bonus. A gold ring on the core marks one and the status arc above the core names it and its bonus for 2.5 seconds. The System page counts them.
+- **Arena stages**: the scenery grows at tiers 3, 5 and 7, and eight floor nodes light up one per tier. A save reset returns it to stage 1.
 - **Impact effects**: fracture sparks, shockwave rings and shard trails that curve into the collector.
 - **Audio**: layered punches that vary in pitch, a chime that climbs with consecutive weakpoints (resets after 8 s), a laser hum that rises with heat, vent and overheat hisses, an ambience that swells with DPS, and a three-stage Core Shatter drop. A limiter keeps the mix from clipping.
+- **Soundtrack**: four stages that change with the arena at tiers 3, 5 and 7, on a music bus that dips under impacts. Repeated effects are rate-limited.
+- **Haptics**: punches scale with speed, lasers buzz lightly, a Core Shatter is a double pulse. Weaker pulses never interrupt stronger ones.
 - **VR**: seated and standing layouts, recenter, controllers and hand tracking, haptics, poke and pointer console, deck that follows a standing player around the core.
-- **Settings page** on the console, in VR and on desktop: core reach, console height and tilt, punch sensitivity, haptic strength, seated or standing, recenter, performance readout, defaults. Every press applies and saves at once. Reach, height and tilt are kept separately for seated and standing.
+- **Settings page** on the console, in VR and on desktop: core reach, console height and tilt, punch sensitivity, haptic strength, seated or standing, recenter, performance readout, defaults. Every press applies and saves at once. Reach, height and tilt are kept separately for seated and standing. A Sound page has on/off and level for Master, Music and Effects, and Haptics on/off.
 - **First-time guide**: a three-step banner above the status arc on brand-new saves and after a reset. It rests dimmed after 12 s and lights up again when the step can be done.
 - **Desktop**: everything playable with mouse and keyboard, plus an HTML upgrade drawer.
 - **Saves**: every 10 s, on purchase, on leaving the page; export, import, reset. Format version 2; version 1 saves still load.
@@ -39,9 +42,18 @@
 | Dual Focus Lasers | about 65 s |
 | First drone | about 2 min 10 s |
 | First Core Shatter | about 9 min |
-| Tiers 2 to 8 | 3 to 14 min each |
-| Tiers 9 to 18 | 10 to 22 min each |
-| Tiers 19 to 29 | 21 to 39 min each |
+| Tiers 2 to 7 | 4 to 7 min each |
+| Tier 8 | about 14 min |
+| Tiers 9 to 18 | 12 to 23 min each |
+| Tiers 19 to 29 | 17 to 34 min each |
+
+Minutes per tier from `npm run sim`:
+
+| Player | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| Seated laser + swarm | 6.0 | 4.8 | 4.8 | 5.6 | 6.5 | 9.0 | 11.5 | 14.0 |
+| Kinetic brawler | 3.9 | 3.7 | 3.5 | 3.9 | 4.0 | 4.5 | 4.3 | 8.9 |
+| Balanced hybrid | 7.4 | 6.6 | 6.2 | 7.2 | 12.9 | 11.0 | 12.5 | 15.1 |
 
 ### Design decision (confirmed by Colton)
 
@@ -51,10 +63,12 @@ Core Shatter resets shards and the three trees, as in a normal prestige loop, bu
 
 Verified in Chromium: desktop play through real mouse and keyboard input, save, reload, offline start, and a VR session in Meta's IWER emulator (enter, recenter, swings, poke, pointer, lasers, standing walk-around, hand tracking, exit). The three changes merged on 2026-12-27 were then run together from the production build: punching, lasers, purchases and reload on desktop, cores 1 to 9 broken by script, and emulated VR sessions with lasers and a Core Shatter at tiers 1 and 6, plus swings at tier 1. No console errors. Also there: settings by poke and by mouse, core reach while seated and while walked round the core, the guide from start to finish.
 
-**Not verified on a physical Quest 3**: frame rate, haptic feel, audio mix, text legibility, comfort of the reach distances. Highest draw calls seen: 36 on desktop, and 72 in the emulator for both eyes, at tier 6 with a full swarm, both lasers and the guide showing. The performance readout adds one per eye.
+**Not verified on a physical Quest 3**: frame rate, haptic feel, audio mix, text legibility, comfort of the reach distances. Highest draw calls seen with a full swarm and both lasers: 42 on desktop at tier 8, and 80 in the emulator for both eyes at tiers 6 and 8. The performance readout adds one per eye.
 
 ## Known issues
 
+- The visual burst of a Core Shatter plays twice, about 2 s apart. Sound, flash and haptics play once.
+- An active player who punches hard throughout clears the eight cores in about half the hybrid's time, and the swarm is close to break-even for an active laser player.
 - The ambience does not count the swarm's resting bonus, so it stays a little quieter than it should in hands-off play.
 
 ## Controls
@@ -106,12 +120,12 @@ Write down the numbers you end on. If they are far from the defaults, change the
 
 ## Headset polish list, in order
 
-1. **Frame rate**: open with `?stats` (numbers appear on the status arc in VR) and profile with OVR Metrics Tool during a tier 3 fight with full swarm. If GPU-bound, raise foveation in `xrRig.ts` (0.6 now) first.
+1. **Frame rate**: open with `?stats` (numbers appear on the status arc in VR) and profile with OVR Metrics Tool during a tier 3 fight with full swarm. If GPU-bound, raise foveation in `xrRig.ts` (0.6 now) first. Check tier 7 and later too: if those are GPU-bound, shrink or drop `arena-veil` in `src/environment/progression.ts`.
 2. **Reach and deck angle**: run the calibration checklist above and carry the numbers into the defaults.
 3. **Gauntlet alignment**: the knuckle and fingertip offsets in `updateHand()` are estimates for Touch Plus controllers.
 4. **Punch feel**: `PUNCH.minSpeed`, `refSpeed` and `critSpeed` in `balance.ts` against your real swings, then the haptic curve in `weapons.ts`.
 5. **Hand tracking**: check fast punches are not lost when tracking drops.
-6. **Audio mix** on the headset speakers, especially bass.
+6. **Audio mix** on the headset speakers, especially bass. It was balanced by measurement, not by ear: tune layer levels in `soundtrack.ts` and `STAGE_MIX` in `musicStages.ts`.
 7. **Text size** on the side panels.
 
 ## Package for the Meta Horizon Store

@@ -328,7 +328,7 @@ export const TIER_SCALING = {
   /** Growth per tier from there to `lateTier`, while the capped Dark Matter upgrades fill up, then for good. */
   hpGrowth: 7,
   lateTier: 12,
-  hpGrowthLate: 3.8,
+  hpGrowthLate: 3.3,
   /** Extra HP growth per layer of depth. Shards make a player snowball inside a core, so the deep layers have to grow faster. */
   deepen: 1.13,
   yieldGrowth: 1.35,
