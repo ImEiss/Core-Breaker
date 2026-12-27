@@ -55,7 +55,6 @@ Verified in Chromium: desktop play through real mouse and keyboard input, save, 
 
 ## Known issues
 
-- **Shielded cores wash out to near white under a full swarm**, worst at tier 8. Every hit resets the shield's hit glow (`shieldHit` in `coreEntity.ts`), and a big swarm hits often enough to keep it lit. The plates are hard to read until the shield breaks.
 - The ambience does not count the swarm's resting bonus, so it stays a little quieter than it should in hands-off play.
 
 ## Controls
