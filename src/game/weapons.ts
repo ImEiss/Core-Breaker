@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BEAM, PUNCH } from '../config/balance';
+import { LASER_REFRESH, SHATTER_DOUBLE, laserBuzz, punchThump } from '../vr/haptics';
 import type { HandInput, XrRig } from '../vr/xrRig';
 import { CORE_RADIUS, type CoreEntity } from './coreEntity';
 import { LiveBeams, type Effects } from './fx';
@@ -93,8 +94,7 @@ export class Weapons {
     sim.on('hit', (h) => {
       if (h.source !== 'punch' || h.hand === null) return;
       const heavy = 1 + 0.06 * sim.state.data.levels.k_crit;
-      const power = (0.3 + 0.16 * h.speed) * heavy * (h.crit ? 1.35 : 1);
-      rig.haptic(h.hand, power, h.weak ? 170 : 45 + 16 * h.speed);
+      rig.feel(h.hand, punchThump(h.speed, h.crit, h.weak, heavy));
     });
     sim.on('burst', () => this.both(0.9, 160));
     sim.on('overheat', () => this.both(0.6, 320));
@@ -108,6 +108,12 @@ export class Weapons {
   both(power: number, ms: number) {
     this.rig.haptic(0, power, ms);
     this.rig.haptic(1, power, ms);
+  }
+
+  /** The double crack of a Core Shatter, in both hands. */
+  shatterPulse() {
+    this.rig.feel(0, SHATTER_DOUBLE);
+    this.rig.feel(1, SHATTER_DOUBLE);
   }
 
   /** Desktop: throw the next fist at whatever the pointer is over. */
@@ -253,8 +259,8 @@ export class Weapons {
         this.fx.burst(end, n, sweet ? 4 : 2, sweet ? SWEET : this.core.color.hot, 1 + heat, 0.011, 0.9, 0.4);
       }
       if ((g.buzz -= dt) <= 0) {
-        g.buzz = 0.08;
-        this.rig.haptic(h, sweet ? 0.32 : 0.08 + 0.14 * heat, 85);
+        g.buzz = LASER_REFRESH;
+        this.rig.feel(h, laserBuzz(heat, sweet));
       }
     }
   }
