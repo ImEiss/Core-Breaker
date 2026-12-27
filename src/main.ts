@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { AudioSettings } from './audio/audioSettings';
 import { SoundEngine } from './audio/soundEngine';
 import type { UpgradeId } from './config/balance';
+import { ArenaProgression } from './environment/progression';
 import { CoreEntity } from './game/coreEntity';
 import { Environment } from './game/environment';
 import { Effects } from './game/fx';
@@ -43,8 +45,10 @@ const storage: Storage | null = (() => {
 const state = new GameState((storage && loadFrom(storage)) ?? newSave());
 const sim = new GameSim(state);
 const audio = new SoundEngine();
+const volumes = new AudioSettings(storage);
 const fx = new Effects();
 const env = new Environment(scene);
+const arena = new ArenaProgression();
 const rig = new XrRig(renderer, camera);
 const core = new CoreEntity(sim, fx);
 const swarm = new Swarm(sim, core, fx);
@@ -123,19 +127,20 @@ const actions: ConsoleActions & { enterVr(): void; importSave(s: SaveData): void
   },
 };
 
-const holo = new HoloConsole(sim, rig, fx, actions);
+const holo = new HoloConsole(sim, rig, fx, actions, volumes);
 const hud = new Hud(sim, actions, params.has('stats'));
 
-rig.stage.add(core.group, swarm.group, weapons.group, fx.group, holo.group, env.group);
+rig.stage.add(core.group, swarm.group, weapons.group, fx.group, holo.group, env.group, arena.group);
 scene.add(rig.stage);
 
 // ---------------------------------------------------------------- wiring
 
 audio.setMuted(state.data.settings.muted);
-const unlock = () => {
-  audio.unlock();
-  audio.setTier(state.data.tier);
-};
+const applyVolumes = () => audio.setVolumes(volumes.gain('master'), volumes.gain('music'), volumes.gain('sfx'));
+volumes.onChange = applyVolumes;
+applyVolumes();
+audio.setTier(state.data.tier);
+const unlock = () => audio.unlock();
 window.addEventListener('pointerdown', unlock);
 window.addEventListener('keydown', unlock);
 
@@ -155,6 +160,7 @@ rig.onSession = (active) => {
 };
 rig.setMode(state.data.settings.mode);
 holo.onHover = () => audio.hover();
+holo.onPress = () => audio.click();
 holo.onPoke = (hand) => rig.haptic(hand, 0.35, 25);
 
 const at = new THREE.Vector3();
@@ -164,7 +170,7 @@ const income = { value: 0, timer: 0 };
 
 sim.on('hit', (h) => {
   if (h.source === 'punch') {
-    audio.punch(h.speed, h.crit);
+    audio.punch(h.speed, h.crit, sim.combo);
     fx.number(core.surface(h.dir, at, 1.2), h.amount, h.weak ? NUMBER.weak : h.crit ? NUMBER.crit : NUMBER.normal,
       h.weak ? 0.042 : h.crit ? 0.032 : 0.023, '', h.crit || h.weak ? '!' : '');
   } else if (h.hand === null) {
@@ -205,20 +211,27 @@ sim.on('burst', ({ dir }) => {
 });
 sim.on('overheat', () => audio.overheat());
 sim.on('droneFire', () => audio.droneZap());
+sim.on('sawBite', () => audio.sawBite());
 sim.on('lightning', () => audio.lightning());
 sim.on('shatter', ({ dark }) => {
   audio.shatterCharge(SHATTER.implodeAt);
-  weapons.both(0.4, SHATTER.implodeAt * 1000);
+  // Soft, so the double crack of the implosion stands out against it.
+  weapons.both(0.25, SHATTER.implodeAt * 1000);
   pendingDark = dark;
+  implosionDue = true;
   save();
 });
 sim.on('coreReady', ({ tier }) => {
   const p = sim.core.def.palette;
   env.setPalette(p.sky, p.accent);
-  audio.setTier(tier);
+  arena.setTier(tier);
+  audio.coreReady(tier);
 });
+state.on('milestone', () => audio.milestone());
 let pendingDark = 0;
+let implosionDue = false;
 env.setPalette(sim.core.def.palette.sky, sim.core.def.palette.accent, true);
+arena.setTier(state.data.tier, true);
 
 function onResize() {
   if (renderer.xr.isPresenting) return;
@@ -245,6 +258,8 @@ const perf = { frames: 0, since: 0, fps: 0, cpu: 0, calls: 0, triangles: 0 };
 
 function step(dt: number, time: number, frame?: XRFrame) {
   rig.update(dt, time, frame);
+  // A trigger press counts as the gesture browsers want before sound, for example when a store launch went straight to VR.
+  if (rig.hands[0].pressed || rig.hands[1].pressed) audio.unlock();
   if (rig.visible !== wasVisible) {
     wasVisible = rig.visible;
     audio.setPaused(!wasVisible);
@@ -259,17 +274,20 @@ function step(dt: number, time: number, frame?: XRFrame) {
   const t = sim.shatterTime;
   const slow = t >= 0 && t < SHATTER.implodeAt + 0.7 ? SHATTER.slowMo + (t > SHATTER.implodeAt ? 0.4 : 0) : 1;
   core.group.position.set(0, rig.coreHeight, 0);
-  if (core.update(run) === 'implode') {
+  // The core reports a second implosion as the next one assembles, so only the first after a shatter counts.
+  if (core.update(run) === 'implode' && implosionDue) {
+    implosionDue = false;
     audio.implosion();
     env.flash(0.6);
-    weapons.both(1, 600);
+    weapons.shatterPulse();
     at.copy(core.group.position).y += 0.12;
     fx.number(at, pendingDark, new THREE.Color(0xcf95ff), 0.07, '+');
   }
   swarm.update(run * slow);
   fx.update(run * slow);
   env.update(run, rig.head);
-  audio.updateLaser((sim.firing[0] || sim.firing[1]) && sim.overheated <= 0 && rig.visible, sim.heat, sim.inSweetSpot);
+  arena.update(run, rig.coreHeight);
+  audio.updateLaser((sim.firing[0] || sim.firing[1]) && sim.overheated <= 0 && rig.visible, !!(sim.beams[0] ?? sim.beams[1]), sim.heat, sim.inSweetSpot);
 
   income.timer -= run;
   if (income.value > 0 && income.timer <= 0) {

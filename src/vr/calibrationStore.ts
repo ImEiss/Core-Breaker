@@ -42,6 +42,8 @@ interface CalibrationData {
   /** Multiplies measured swing speed. */
   punch: number;
   haptics: HapticLevel;
+  /** Strength to return to when haptics are switched back on. */
+  hapticsOn: Exclude<HapticLevel, 'off'>;
   perfHud: boolean;
   /** The first-time guide is under way. */
   onboarding: boolean;
@@ -51,6 +53,7 @@ const defaults = (): CalibrationData => ({
   fit: { seated: { ...DEFAULT_FIT.seated }, standing: { ...DEFAULT_FIT.standing } },
   punch: 1,
   haptics: 'med',
+  hapticsOn: 'med',
   perfHud: false,
   onboarding: false,
 });
@@ -71,6 +74,8 @@ function sanitize(raw: unknown): CalibrationData {
   }
   out.punch = limit('punch', r.punch, out.punch);
   out.haptics = HAPTIC_LEVELS.find((l) => l === r.haptics) ?? out.haptics;
+  const on = HAPTIC_LEVELS.find((l) => l === (out.haptics === 'off' ? r.hapticsOn : out.haptics));
+  if (on && on !== 'off') out.hapticsOn = on;
   out.perfHud = r.perfHud === true;
   out.onboarding = r.onboarding === true;
   return out;
@@ -140,7 +145,13 @@ export class CalibrationStore {
 
   setHaptics(level: HapticLevel) {
     this.data.haptics = level;
+    if (level !== 'off') this.data.hapticsOn = level;
     this.commit();
+  }
+
+  /** Off, or back to the strength used before. */
+  toggleHaptics() {
+    this.setHaptics(this.data.haptics === 'off' ? this.data.hapticsOn : 'off');
   }
 
   togglePerfHud() {
@@ -158,7 +169,7 @@ export class CalibrationStore {
   resetComfort(mode: PlayMode) {
     this.data.fit[mode] = { ...DEFAULT_FIT[mode] };
     this.data.punch = 1;
-    this.data.haptics = 'med';
+    this.data.haptics = this.data.hapticsOn = 'med';
     this.commit();
   }
 
