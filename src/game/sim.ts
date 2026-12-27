@@ -378,8 +378,9 @@ export class GameSim extends Emitter<SimEvents> {
     if (w.focus < 1) return;
     const s = this.state.derived;
     this.breakWeakpoint(w, 'beam');
-    // A cracked fracture is worth about half a second of fully focused beams, times the weakpoint bonus.
-    this.strike(w.dir, s.beamDps * 0.8 * this.weakMult, 'beam', { crit: true, weak: true, speed: 0, hand: null });
+    // Heat and Refraction count here too, as crits and the shockwave do for a punch. Without them fists pull far ahead.
+    const crack = BEAM.crackSeconds * (this.inSweetSpot ? s.sweetMult : 1) * (1 + s.splitFraction);
+    this.strike(w.dir, s.beamDps * crack * this.weakMult, 'beam', { crit: true, weak: true, speed: 0, hand: null });
   }
 
   private updateSwarm(dt: number) {

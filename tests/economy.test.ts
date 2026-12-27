@@ -58,6 +58,13 @@ describe('long run: no soft-locks, NaN or Infinity', () => {
     });
   }
 
+  // Growth that is slightly too steep only shows this deep: it once reached hours per core by tier 25.
+  it('deep tiers stay bounded: 25 cores, none longer than 40 minutes', () => {
+    const { shatters } = play(REFERENCE, { shatters: 25, maxSeconds: 25 * 40 * MIN });
+    expect(shatters).toHaveLength(25);
+    shatters.forEach((t, i) => expect(t - (shatters[i - 1] ?? 0), `tier ${i + 1}`).toBeLessThan(40 * MIN));
+  }, 20000);
+
   it('a player who never buys anything still breaks through', () => {
     const sim = new GameSim(new GameState(), mulberry(9));
     let shattered = 0;

@@ -69,6 +69,13 @@ export class CoreModel {
     for (let i = 0; i < this.hp.length; i++) sum += this.hp[i]! / this.plateMaxHp;
     return sum / this.hp.length;
   }
+  /** 0..1 share of the whole core's HP already gone, shields aside. */
+  get brokenFraction() {
+    const { layerHp, reactorHp } = this.def;
+    const total = layerHp.reduce((a, b) => a + b, reactorHp);
+    const gone = layerHp.slice(0, this.layer).reduce((a, b) => a + b, 0);
+    return Math.min(1, Math.max(0, (gone + (1 - this.layerFraction) * (this.atReactor ? reactorHp : layerHp[this.layer]!)) / total));
+  }
   /** Shards paid out by one plate of the current layer. */
   get plateYield() {
     return this.atReactor ? 0 : this.def.layerYield[this.layer]! / this.hp.length;
@@ -91,7 +98,7 @@ export class CoreModel {
     this.rested = new Float64Array(this.faces.length);
     this.regrown = new Float64Array(this.faces.length);
     this.regrowing = false;
-    this.shieldMax = this.def.layerHp[layer]! * this.def.shieldFraction;
+    this.shieldMax = this.def.layerHp[layer]! * this.def.shieldFraction * (layer === 0 ? SHIELD.opening : 1);
     this.shieldPhasesLeft = this.def.shieldPhases;
     this.shield = 0;
     this.raiseShield();

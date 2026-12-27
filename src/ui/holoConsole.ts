@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { VOLUME_MAX, type AudioSettings, type Volume } from '../audio/audioSettings';
 import {
-  BEAM, UPGRADES, formatNumber, legacyStrength, tierDef, upgradeCost, type Branch, type UpgradeDef, type UpgradeId,
+  BEAM, UPGRADES, formatMult, formatNumber, legacyStrength, tierDef, upgradeCost, type Branch, type UpgradeDef, type UpgradeId,
 } from '../config/balance';
 import { MILESTONES, milestoneEffect, type MilestoneDef } from '../config/milestones';
 import type { Effects } from '../game/fx';
+import { prestigePreview } from '../game/prestigePreview';
 import type { GameSim } from '../game/sim';
 import { HAPTIC_LEVELS, LIMITS, type HapticLevel, type StepKey } from '../vr/calibrationStore';
 import type { XrRig } from '../vr/xrRig';
@@ -636,6 +637,10 @@ export class HoloConsole {
   private branchKey(b: Branch): string {
     const s = this.sim.state;
     let k = b;
+    if (b === 'meta') {
+      const { dark, progress, nextPower } = prestigePreview(s.data, this.sim.core);
+      (k as string) += `|${dark}|${Math.floor(progress * 100)}|${nextPower}`;
+    }
     for (const u of UPGRADES) {
       if (u.branch !== b) continue;
       const level = s.data.levels[u.id];
@@ -665,11 +670,19 @@ export class HoloConsole {
       this.button(p, 880, 12, 120, 70, '\u25b6', false, style.color, turn(1));
     } else text(g, style.sub, p.pxW - 40, 64, 32, MUTED, 500, 'right');
     const defs = all.slice(at * ROWS_PER_PAGE, (at + 1) * ROWS_PER_PAGE);
-    const top = 92, gap = 10;
+    if (b === 'meta') this.drawPrestige(p);
+    const top = b === 'meta' ? 126 : 92, gap = b === 'meta' ? 7 : 10;
     // A short last page keeps the row height of a full one.
     const slots = pages > 1 ? ROWS_PER_PAGE : defs.length;
     const rowH = (p.pxH - top - 24 - gap * (slots - 1)) / slots;
     defs.forEach((u, i) => this.drawRow(p, u, 24, top + i * (rowH + gap), p.pxW - 48, rowH, style.color));
+  }
+
+  /** One line under the title: what this shatter pays, how close it is, and what spending it would do. */
+  private drawPrestige(p: Panel) {
+    const { dark, progress, power, nextPower } = prestigePreview(this.sim.state.data, this.sim.core);
+    text(p.g, `Shatter pays +${formatNumber(dark)}   ${Math.floor(progress * 100)}% there`, 40, 112, 28, BRANCH_STYLE.meta.color, 700, 'left', 460);
+    text(p.g, `Might ${formatMult(power)}  \u2192  ${formatMult(nextPower)} if spent`, p.pxW - 40, 112, 28, INK, 600, 'right', 460);
   }
 
   private drawRow(p: Panel, u: UpgradeDef, x: number, y: number, w: number, h: number, color: string) {
@@ -686,13 +699,15 @@ export class HoloConsole {
     const buttonW = 236;
     const textW = w - buttonW - 60;
     const mid = y + h / 2;
-    text(g, u.name, x + 24, mid - 16, 38, INK, 700, 'left', textW - 110);
+    // The Dark Matter rows are a little shorter; keep their last line off the border.
+    const line = mid - Math.max(0, 117 - h);
+    text(g, u.name, x + 24, line - 16, 38, INK, 700, 'left', textW - 110);
     g.font = `700 38px ${FONT}`;
     const nameW = Math.min(textW - 110, g.measureText(u.name).width);
-    if (u.max > 1) text(g, `Lv ${level}`, x + 40 + nameW, mid - 16, 28, color, 600);
-    text(g, u.desc, x + 24, mid + 18, 26, MUTED, 500, 'left', textW);
+    if (u.max > 1) text(g, `Lv ${level}`, x + 40 + nameW, line - 16, 28, color, 600);
+    text(g, u.desc, x + 24, line + 18, 26, MUTED, 500, 'left', textW);
     const effect = status === 'maxed' ? u.effect(level) : `${u.effect(level)}  \u2192  ${u.effect(level + 1)}`;
-    text(g, effect, x + 24, mid + 50, 26, ok ? INK : '#c3cee4', 600, 'left', textW);
+    text(g, effect, x + 24, line + 50, 26, ok ? INK : '#c3cee4', 600, 'left', textW);
 
     const bx = x + w - buttonW - 14, bh = Math.min(84, h - 24), by = mid - bh / 2;
     box(g, bx, by, buttonW, bh, 16, ok ? color : 'rgba(255,255,255,0.06)');
