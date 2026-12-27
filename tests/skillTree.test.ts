@@ -6,6 +6,7 @@ import {
   BRANCHES, BRANCH_NODES, NODE_BY_ID, SKILL_NODES, emptyLevels, missingParents, unlocked, visibility, type NodeId,
 } from '../src/config/skillTree';
 import { CoreModel } from '../src/game/coreModel';
+import { levelsAfterShatter } from '../src/game/prestige';
 import { GameSim } from '../src/game/sim';
 import { GameState, SAVE_VERSION, newSave, sanitizeSave, type SaveData } from '../src/game/state';
 import { ARCHETYPES, simulate } from '../src/sim/economySim';
@@ -436,5 +437,33 @@ describe('nodes that change how a build plays', () => {
     const at = (tier: number) => computeStats({ ...emptyLevels(), m_abyss: 5 }, undefined, tier).punchDamage;
     expect(at(1)).toBe(computeStats(emptyLevels()).punchDamage);
     expect(at(12)).toBeGreaterThan(at(8));
+  });
+});
+
+describe('what a Core Shatter keeps', () => {
+  const owned = {
+    ...emptyLevels(), k_velocity: 40, k_over: 1, b_unlock: 1, b_output: 40, b_overheat: 1, s_drone: 20, s_carrier: 1,
+    y_thermal: 1, y_rally: 5, y_salvage: 3, m_yield: 1,
+  };
+
+  it('nothing but lasers without Core Memory', () => {
+    const next = levelsAfterShatter(owned);
+    expect(next).toEqual({ ...emptyLevels(), b_unlock: 1, m_yield: 1 });
+  });
+
+  it('keystones and synergies at full rank from its first rank, and a growing share of the rest', () => {
+    for (const m_memory of [1, 4]) {
+      const next = levelsAfterShatter({ ...owned, m_memory });
+      expect(next).toMatchObject({ k_over: 1, b_overheat: 1, s_carrier: 1, y_thermal: 1, y_rally: 5, y_salvage: 3 });
+      expect(next.k_velocity).toBe(40 * 0.05 * m_memory);
+      expect(next.s_drone).toBe(20 * 0.05 * m_memory);
+    }
+  });
+
+  it('a kept keystone leaves its children for sale even while its own parents are gone', () => {
+    const next = levelsAfterShatter({ ...owned, m_memory: 1 });
+    expect(next.b_heat).toBe(0);
+    expect(unlocked(next, 'b_burn')).toBe(true);
+    expect(visibility(next, 'b_overheat')).toBe('maxed');
   });
 });
