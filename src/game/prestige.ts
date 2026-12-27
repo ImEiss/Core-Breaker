@@ -29,9 +29,14 @@ export function levelsAfterShatter(levels: Levels): Levels {
   return next;
 }
 
+/** Dark Matter this save's core pays when it shatters, milestone bonuses included. */
+export function shatterReward(s: SaveData): number {
+  return Math.floor(clampFinite(darkMatterFor(s.tier) * bonusOf(s).dark));
+}
+
 /** Apply a Core Shatter to the save in one step, so quitting mid-animation loses nothing. */
 export function applyShatter(s: SaveData): number {
-  const gained = Math.floor(clampFinite(darkMatterFor(s.tier) * bonusOf(s).dark));
+  const gained = shatterReward(s);
   const { stats } = s;
   const seconds = stats.playTime - stats.coreStart;
   if (seconds > 0 && (stats.fastestCore === 0 || seconds < stats.fastestCore)) stats.fastestCore = seconds;

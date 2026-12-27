@@ -37,7 +37,8 @@ export interface UpgradeDef {
 }
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
-const mult = (x: number) => `x${x < 100 ? x.toFixed(2) : formatNumber(x)}`;
+/** For example "x1.60". */
+export const formatMult = (x: number) => `x${x < 100 ? x.toFixed(2) : formatNumber(x)}`;
 
 export const POWER_PER_LEVEL = 1.24;
 
@@ -46,7 +47,7 @@ export const UPGRADES: readonly UpgradeDef[] = [
   {
     id: 'k_velocity', branch: 'kinetic', name: 'Velocity Multiplier',
     desc: 'Every punch hits harder', baseCost: 22, growth: 1.44, max: 400,
-    effect: (l) => mult(POWER_PER_LEVEL ** l),
+    effect: (l) => formatMult(POWER_PER_LEVEL ** l),
   },
   {
     id: 'k_shock', branch: 'kinetic', name: 'Shockwave Fist',
@@ -72,7 +73,7 @@ export const UPGRADES: readonly UpgradeDef[] = [
   {
     id: 'b_output', branch: 'beam', name: 'Beam Output',
     desc: 'More damage on every beam tick', baseCost: 45, growth: 1.44, max: 400,
-    requires: 'b_unlock', effect: (l) => mult(POWER_PER_LEVEL ** l),
+    requires: 'b_unlock', effect: (l) => formatMult(POWER_PER_LEVEL ** l),
   },
   {
     id: 'b_split', branch: 'beam', name: 'Dual-Split Refraction',
@@ -114,12 +115,12 @@ export const UPGRADES: readonly UpgradeDef[] = [
   {
     id: 'm_power', branch: 'meta', name: 'Singularity Might',
     desc: 'All damage, forever', baseCost: 6, growth: 1.62, max: 400,
-    effect: (l) => mult(META_POWER ** l),
+    effect: (l) => formatMult(META_POWER ** l),
   },
   {
     id: 'm_yield', branch: 'meta', name: 'Dark Refinery',
     desc: 'All shard income, forever', baseCost: 5, growth: 1.62, max: 400,
-    effect: (l) => mult(META_YIELD ** l),
+    effect: (l) => formatMult(META_YIELD ** l),
   },
   {
     id: 'm_memory', branch: 'meta', name: 'Core Memory',
@@ -133,7 +134,7 @@ export const UPGRADES: readonly UpgradeDef[] = [
   },
   {
     id: 'm_echo', branch: 'meta', name: 'Echo Swarm',
-    desc: 'Begin every core with drones', baseCost: 7, growth: 2.0, max: 8,
+    desc: 'Begin every core with drones', baseCost: 4, growth: 1.6, max: 8,
     effect: (l) => `${l} drones`,
   },
   {
@@ -169,7 +170,7 @@ export const UPGRADES: readonly UpgradeDef[] = [
   {
     id: 'm_legacy', branch: 'meta', name: 'Stellar Legacy',
     desc: 'Every milestone bonus counts for more', baseCost: 40, growth: 3, max: 6,
-    effect: (l) => mult(legacyStrength(l)),
+    effect: (l) => formatMult(legacyStrength(l)),
   },
 ];
 
@@ -236,6 +237,8 @@ export const BEAM = {
   overheatLock: 1.6,
   /** Seconds a beam must rest on a weakpoint to crack it. */
   focusTime: 0.55,
+  /** Damage of a cracked weakpoint in seconds of one beam, before heat, Refraction and the weakpoint bonus. */
+  crackSeconds: 1.2,
   weakpointReach: 0.3,
 } as const;
 
@@ -250,14 +253,16 @@ export const magnetAngle = (l: number) => 0.45 + 0.12 * l;
 // ---------------------------------------------------------------- swarm
 
 export const SWARM = {
-  droneDps: 3.2,
+  droneDps: 8,
   droneTick: 0.25,
-  sawDps: 14,
+  sawDps: 30,
   sawTick: 0.2,
-  pylonDamage: 60,
+  pylonDamage: 75,
   pylonInterval: 2.2,
   /** Weapon levels each drone, saw or pylon level stands in for when no weapon tree is ahead. */
-  sync: 1,
+  sync: 0.39,
+  /** Share of the strongest tree's exponent the swarm inherits. */
+  inherit: 0.65,
   /** Vacuum flight time in seconds, before Auto-Siphon. */
   flightTime: 1.5,
 } as const;
@@ -315,40 +320,46 @@ export const TIER_SCALING = {
   layerYield: [420, 1500, 5200, 15000],
   reactorHp: 36000,
   reactorYield: 5000,
-  /** Growth per tier up to `lateTier`, then a gentler slope Dark Matter can keep pace with forever. */
-  hpGrowth: 5.6,
-  /** Extra HP per tier between these two, while the capped Dark Matter upgrades fill up. */
-  surplus: { from: 7, to: 12, growth: 1.1 },
-  yieldGrowth: 4.4,
+  /**
+   * HP of tiers 2 to 8, each relative to the tier before. Uneven on purpose: Dark Matter grows evenly, but the core
+   * rules do not (weakpoint clusters on 4, 7 and 8 speed players up, the belt on 6 slows them down).
+   */
+  hpSteps: [2, 2.2, 4.6, 6.2, 7, 12.5, 13],
+  /** Growth per tier from there to `lateTier`, while the capped Dark Matter upgrades fill up, then for good. */
+  hpGrowth: 7,
   lateTier: 12,
   hpGrowthLate: 3.8,
-  yieldGrowthLate: 3.8,
+  /** Extra HP growth per layer of depth. Shards make a player snowball inside a core, so the deep layers have to grow faster. */
+  deepen: 1.13,
+  yieldGrowth: 1.35,
   darkBase: 12,
   darkGrowth: 2.9,
 } as const;
 
-function tierScale(tier: number, early: number, late: number): number {
-  const steps = tier - 1;
-  const first = Math.min(steps, TIER_SCALING.lateTier - 1);
-  return clampFinite(early ** first * late ** (steps - first));
+/** HP multiplier of a layer at a tier. `depth` counts from the outermost layer; the reactor is the deepest. */
+function hpScale(tier: number, depth: number): number {
+  const s = TIER_SCALING;
+  const authored = s.hpSteps.length + 1;
+  const base = s.hpSteps.slice(0, tier - 1).reduce((a, b) => a * b, 1)
+    * s.hpGrowth ** Math.max(0, Math.min(tier, s.lateTier) - authored)
+    * s.hpGrowthLate ** Math.max(0, tier - s.lateTier);
+  return clampFinite(base * s.deepen ** (depth * (tier - 1)));
 }
 
 export function tierDef(tier: number): TierDef {
   const t = Math.max(1, Math.floor(tier));
   const theme = themeFor(t);
   const s = TIER_SCALING;
-  const surplus = s.surplus.growth ** Math.max(0, Math.min(t, s.surplus.to) - s.surplus.from + 1);
-  const hp = clampFinite(tierScale(t, s.hpGrowth, s.hpGrowthLate) * surplus);
-  const yld = tierScale(t, s.yieldGrowth, s.yieldGrowthLate);
+  const yld = clampFinite(s.yieldGrowth ** (t - 1));
   const layers = t >= 3 ? 4 : 3;
   return {
     tier: t,
     name: theme.name,
     palette: theme.palette,
     layerFrequency: Array.from({ length: layers }, (_, i) => (t >= 3 && i < 2 ? 3 : 2)),
-    layerHp: s.layerHp.slice(0, layers).map((v) => clampFinite(v * hp)),
+    layerHp: s.layerHp.slice(0, layers).map((v, i) => clampFinite(v * hpScale(t, i))),
     layerYield: s.layerYield.slice(0, layers).map((v) => clampFinite(v * yld)),
-    reactorHp: clampFinite(s.reactorHp * hp * (layers === 4 ? 2 : 1)),
+    reactorHp: clampFinite(s.reactorHp * hpScale(t, s.layerHp.length) * (layers === 4 ? 2 : 1)),
     reactorYield: clampFinite(s.reactorYield * yld),
     shieldFraction: t === 1 ? 0 : Math.min(0.3, 0.1 + 0.04 * (t - 2)),
     shieldPhases: t >= 4 ? 2 : t >= 2 ? 1 : 0,
@@ -365,6 +376,8 @@ export const SHIELD = {
   punch: 1.5,
   beam: 0.8,
   swarm: 0.6,
+  /** Strength on the outermost layer, where a fresh core has no shards to spend yet. At full strength it was most of the core. */
+  opening: 0.12,
   /** Idle seconds before a damaged shield starts to recover. */
   regenDelay: 4,
   regenPerSecond: 0.04,
@@ -374,12 +387,12 @@ export const SHIELD = {
 
 export const META_POWER = 1.6;
 export const META_YIELD = 1.5;
-export const memoryKeep = (l: number) => 0.03 * l;
+export const memoryKeep = (l: number) => 0.05 * l;
 export const respawnRate = (l: number) => 1 + 0.1 * l;
 /** Per level. Crit and Overclock are priced alike and worth about the same, so neither weapon pulls ahead. */
-export const META_CRIT = { chance: 0.02, mult: 0.1 } as const;
-export const OVERCLOCK = { mult: 0.1, start: 0.012, burst: 0.2 } as const;
-export const SURGE_META = { yield: 0.1, seconds: 0.5 } as const;
+export const META_CRIT = { chance: 0.03, mult: 0.15 } as const;
+export const OVERCLOCK = { mult: 0.2, start: 0.012, burst: 0.4 } as const;
+export const SURGE_META = { yield: 0.25, seconds: 0.5 } as const;
 export const legacyStrength = (l: number) => 1 + 0.25 * l;
 
 export const IDLE = {
@@ -387,7 +400,7 @@ export const IDLE = {
   restDelay: 6,
   restRamp: 6,
   /** Swarm damage multiplier at full strength, before and per Idle Siphon level. */
-  autonomy: 6,
+  autonomy: 2,
   autonomyPerLevel: 0.5,
   /** Share of live swarm income earned while away, per level. */
   efficiency: 0.05,
@@ -463,7 +476,7 @@ export function computeStats(l: Levels, bonus: Readonly<Bonus> = NO_BONUS): Stat
   const power = META_POWER ** l.m_power * bonus.power;
   const swarm = power * bonus.swarm;
   // The swarm inherits part of the strongest tree. Its own size counts too, so a hands-off player is slower, not stuck.
-  const inherit = (POWER_PER_LEVEL ** Math.max(l.k_velocity, l.b_output, swarmSync(l))) ** 0.6;
+  const inherit = (POWER_PER_LEVEL ** Math.max(l.k_velocity, l.b_output, swarmSync(l))) ** SWARM.inherit;
   const f = clampFinite;
   return {
     punchDamage: f(PUNCH.baseDamage * POWER_PER_LEVEL ** l.k_velocity * power * bonus.punch),
