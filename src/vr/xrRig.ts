@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import type { PlayMode } from '../game/state';
+import { CalibrationStore, HAPTIC_SCALE } from './calibrationStore';
 import { DesktopInput } from './desktopInput';
 
-/** Where things sit relative to the player's eyes, in meters. Tune ergonomics here. */
+/** Where things sit relative to the player's eyes, in meters. The Settings page adjusts these per player. */
 export interface Ergonomics {
   /** Horizontal distance from eyes to core center. */
   reach: number;
@@ -20,6 +21,13 @@ export const ERGONOMICS: Record<PlayMode, Ergonomics> = {
   seated: { reach: 0.72, coreDrop: 0.28, deckDrop: 0.57, deckReach: 0.46, deckSpread: 0.82 },
   standing: { reach: 0.9, coreDrop: 0.42, deckDrop: 0.64, deckReach: 0.55, deckSpread: 0.82 },
 };
+
+/** Closest the deck may come to the core center: past this the center panel would sit inside the core. */
+const DECK_CLEARANCE = 0.2;
+/** Half width and half height of a deck panel with a little margin, for keeping neighbors apart. */
+const DECK_HALF = { w: 0.183, h: 0.134 };
+/** The performance readout averages over this long, seconds. */
+const PERF_WINDOW = 0.5;
 
 /** Fallback eye heights until the headset reports a pose, and for the desktop preview. */
 const DEFAULT_EYE: Record<PlayMode, number> = { seated: 1.2, standing: 1.62 };
@@ -70,16 +78,27 @@ export class XrRig {
   presenting = false;
   /** False while the system menu covers the game. */
   visible = true;
+  /** The core or the deck must be placed afresh, with the player back at the front. */
   onLayout: () => void = () => {};
+  /** A comfort setting changed: move things, but keep the player's place around the core. */
+  onTune: () => void = () => {};
+  /** Angle of the deck, and so of the player, around the core. The console writes it as it follows a standing player. */
+  deckTurn = 0;
+  /** Frame rate and draw calls of the last half second. */
+  readonly perf = { fps: 0, calls: 0 };
   onSession: (active: boolean) => void = () => {};
 
   private state: [HandState, HandState];
   private session: XRSession | null = null;
   private needsRecenter = false;
+  /** Reach the stage is currently placed for. */
+  private placedReach = 0;
+  private perfFrames = 0;
+  private perfSince = 0;
   private q = new THREE.Quaternion();
   private v = new THREE.Vector3();
 
-  constructor(private renderer: THREE.WebGLRenderer, private camera: THREE.PerspectiveCamera) {
+  constructor(private renderer: THREE.WebGLRenderer, private camera: THREE.PerspectiveCamera, readonly calibration = new CalibrationStore()) {
     this.desktop = new DesktopInput(renderer.domElement);
     this.desktop.onRecenter = () => this.recenter();
     const hand = (): HandState => ({
@@ -92,6 +111,20 @@ export class XrRig {
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType('local-floor');
     this.layout();
+    calibration.onChange = () => this.tune();
+  }
+
+  /** Default ergonomics for the current mode with the player's own settings applied. */
+  get ergonomics(): Ergonomics {
+    const e = ERGONOMICS[this.mode], { reach, deckHeight, deckTilt } = this.calibration.fit(this.mode);
+    // A close core pushes the deck toward the player.
+    const deckReach = Math.min(e.deckReach, reach - DECK_CLEARANCE);
+    const deckDrop = e.deckDrop - deckHeight;
+    // Panels lean back, so their lower corners crowd together near the player: fan out until those clear.
+    const lean = Math.min(Math.PI / 2, Math.atan2(deckDrop, deckReach) + THREE.MathUtils.degToRad(deckTilt));
+    const corner = deckReach - DECK_HALF.h * Math.sin(lean);
+    const deckSpread = Math.max(e.deckSpread, 2 * Math.atan(DECK_HALF.w / corner));
+    return { ...e, reach, deckDrop, deckReach, deckSpread };
   }
 
   static async supported(): Promise<boolean> {
@@ -175,13 +208,31 @@ export class XrRig {
   }
 
   private layout() {
-    const e = ERGONOMICS[this.mode];
+    const e = this.ergonomics;
+    this.placedReach = e.reach;
     this.coreHeight = Math.max(0.55, this.eyeHeight - e.coreDrop);
     this.onLayout();
   }
 
+  /** Slide the stage so the core moves toward or away from the player while the deck stays with them. */
+  private tune() {
+    const { reach } = this.ergonomics;
+    // Before the first recenter there is no placement to correct.
+    if (this.presenting && !this.needsRecenter) {
+      const angle = this.stage.rotation.y + this.deckTurn;
+      const d = reach - this.placedReach;
+      this.stage.position.x -= Math.sin(angle) * d;
+      this.stage.position.z -= Math.cos(angle) * d;
+      this.stage.updateMatrixWorld(true);
+      // Old samples were taken in the old stage space and would read as a swing.
+      if (d !== 0) for (const h of this.state) h.history.length = 0;
+    }
+    this.placedReach = reach;
+    this.onTune();
+  }
+
   private applyRecenter(headPos: THREE.Vector3, headQuat: THREE.Quaternion) {
-    const e = ERGONOMICS[this.mode];
+    const e = this.ergonomics;
     this.v.copy(FORWARD).applyQuaternion(headQuat).setY(0);
     // Looking straight up or down leaves no heading: keep the old one.
     const yaw = this.v.lengthSq() > 0.01 ? Math.atan2(-this.v.x, -this.v.z) : this.stage.rotation.y;
@@ -199,6 +250,8 @@ export class XrRig {
   }
 
   haptic(hand: 0 | 1, power: number, ms: number) {
+    power *= HAPTIC_SCALE[this.calibration.haptics];
+    if (power <= 0) return;
     const h = this.state[hand];
     const pad = h.source?.gamepad as (Gamepad & {
       hapticActuators?: Array<{ pulse?: (v: number, d: number) => Promise<boolean> }>;
@@ -215,6 +268,15 @@ export class XrRig {
   }
 
   update(dt: number, time: number, frame: XRFrame | undefined) {
+    this.perfFrames++;
+    const span = time - this.perfSince;
+    if (span >= PERF_WINDOW) {
+      this.perf.fps = this.perfFrames / span;
+      // The frame loop resets the counter just before drawing, so here it still holds the previous frame.
+      this.perf.calls = this.renderer.info.render.calls;
+      this.perfFrames = 0;
+      this.perfSince = time;
+    }
     if (this.presenting && frame) this.updateXr(time, frame);
     else this.updateDesktop(dt);
   }
@@ -292,7 +354,7 @@ export class XrRig {
     }
     h.active = true;
 
-    // Swing velocity over a short window.
+    // Swing velocity over a short window, scaled by the player's punch sensitivity.
     const recycled = h.history.length >= HISTORY ? h.history.shift()! : { t: 0, p: new THREE.Vector3() };
     recycled.t = time;
     recycled.p.copy(h.fist);
@@ -301,7 +363,7 @@ export class XrRig {
     while (k > 0 && time - h.history[k]!.t < VELOCITY_WINDOW) k--;
     const old = h.history[k]!;
     const span = time - old.t;
-    if (span > 0.004) h.velocity.subVectors(h.fist, old.p).divideScalar(span);
+    if (span > 0.004) h.velocity.subVectors(h.fist, old.p).multiplyScalar(this.calibration.punch / span);
     else h.velocity.set(0, 0, 0);
 
     h.pressed = h.wantTrigger && !h.trigger;
@@ -337,7 +399,9 @@ export class XrRig {
     const d = this.desktop;
     d.update(dt);
     // Pull back on narrow windows to keep the console in frame. Portrait phones use the Upgrades drawer instead.
-    const dist = 1.62 * d.zoom * THREE.MathUtils.clamp(1.65 / this.camera.aspect, 1, 1.8);
+    // The camera sits further out than a player would, so show a changed reach in proportion.
+    const near = this.calibration.fit(this.mode).reach / ERGONOMICS[this.mode].reach;
+    const dist = 1.62 * near * d.zoom * THREE.MathUtils.clamp(1.65 / this.camera.aspect, 1, 1.8);
     const y = this.coreHeight - 0.13;
     this.camera.position.set(
       Math.sin(d.yaw) * Math.cos(d.pitch) * dist, Math.max(0.1, y + Math.sin(d.pitch) * dist), Math.cos(d.yaw) * Math.cos(d.pitch) * dist,
