@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { PlayMode } from '../game/state';
 import { CalibrationStore, HAPTIC_SCALE } from './calibrationStore';
 import { DesktopInput } from './desktopInput';
+import { HapticMotor, type HapticPad, type Pulse } from './haptics';
 
 /** Where things sit relative to the player's eyes, in meters. The Settings page adjusts these per player. */
 export interface Ergonomics {
@@ -52,8 +53,7 @@ interface HandState extends HandInput {
   wantTrigger: boolean;
   recenterHeld: boolean;
   history: Array<{ t: number; p: THREE.Vector3 }>;
-  hapticUntil: number;
-  hapticPower: number;
+  motor: HapticMotor;
 }
 
 const FORWARD = new THREE.Vector3(0, 0, -1);
@@ -104,7 +104,7 @@ export class XrRig {
     const hand = (): HandState => ({
       active: false, ray: new THREE.Ray(), fist: new THREE.Vector3(), orientation: new THREE.Quaternion(),
       tip: new THREE.Vector3(), velocity: new THREE.Vector3(), trigger: false, pressed: false,
-      source: null, wantTrigger: false, recenterHeld: false, history: [], hapticUntil: 0, hapticPower: 0,
+      source: null, wantTrigger: false, recenterHeld: false, history: [], motor: new HapticMotor(),
     });
     this.state = [hand(), hand()];
     this.hands = this.state;
@@ -249,22 +249,15 @@ export class XrRig {
     this.layout();
   }
 
+  /** One buzz. Does nothing on desktop, with bare hands, or with haptics off. */
   haptic(hand: 0 | 1, power: number, ms: number) {
-    power *= HAPTIC_SCALE[this.calibration.haptics];
-    if (power <= 0) return;
-    const h = this.state[hand];
-    const pad = h.source?.gamepad as (Gamepad & {
-      hapticActuators?: Array<{ pulse?: (v: number, d: number) => Promise<boolean> }>;
-    }) | undefined;
-    const now = performance.now();
-    // A soft beam buzz must not cut a punch short.
-    if (!pad || (now < h.hapticUntil && power < h.hapticPower)) return;
-    h.hapticUntil = now + ms;
-    h.hapticPower = power;
-    const p = Math.min(1, Math.max(0, power));
-    const actuator = pad.hapticActuators?.[0];
-    if (actuator?.pulse) void actuator.pulse(p, ms)?.catch?.(() => {});
-    else void pad.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: p, weakMagnitude: p }).catch(() => {});
+    this.feel(hand, [{ at: 0, power, ms }]);
+  }
+
+  /** Play a pattern from `haptics.ts` at the player's chosen strength. */
+  feel(hand: 0 | 1, pattern: readonly Pulse[]) {
+    const { motor, source } = this.state[hand];
+    motor.play(source?.gamepad as HapticPad | undefined, pattern, HAPTIC_SCALE[this.calibration.haptics], performance.now());
   }
 
   update(dt: number, time: number, frame: XRFrame | undefined) {
@@ -279,6 +272,8 @@ export class XrRig {
     }
     if (this.presenting && frame) this.updateXr(time, frame);
     else this.updateDesktop(dt);
+    const now = performance.now();
+    for (const h of this.state) h.motor.update(h.source?.gamepad as HapticPad | undefined, now);
   }
 
   // ------------------------------------------------------------ headset
@@ -379,6 +374,7 @@ export class XrRig {
   private dropHand(h: HandState) {
     h.active = h.trigger = h.pressed = h.wantTrigger = h.recenterHeld = false;
     h.source = null;
+    h.motor.stop();
     h.history.length = 0;
     h.velocity.set(0, 0, 0);
   }
