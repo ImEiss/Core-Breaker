@@ -82,6 +82,7 @@ Pure (no Three.js, no DOM): `config/` (the skill tree included), `sim`, `coreMod
 - *Core Overheat* lets a pure laser player hold the heat instead: the burn grows, and a detonation releases `BURN.release` seconds of it. Without that release the odd punch made such a player slower.
 - Fists beat shields and fractures, and only fists **expose** the core to beams and swarm. No defense may ever need fists: shields recover only up to `SHIELD.regenBudget`, armor never reaches 100%.
 - A node unlocks when **all** parents are owned, shows once **any** is, and never locks again once owned. Ids are save keys: never rename one. When removing one, add it to `RETIRED` so its Dark Matter is refunded, and bump `SAVE_VERSION`.
+- A Core Shatter resets the trees, but Core Memory keeps keystones and synergies whole from its first rank (`levelsAfterShatter`). A new synergy therefore pays on every later core: check the hybrid's lead in `npm run sim`.
 - `x, y` are layout units inside a branch, children further out than their parents. They are there for the coming visual tree; the panels ignore them.
 
 ## Coordinate spaces

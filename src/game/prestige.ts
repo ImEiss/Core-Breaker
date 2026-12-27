@@ -18,7 +18,9 @@ export function levelsAfterShatter(levels: Levels): Levels {
   const next = { ...levels };
   for (const u of SKILL_NODES) {
     if (u.branch === 'darkMatter') continue;
-    next[u.id] = Math.floor(levels[u.id] * keep + 1e-9);
+    // Rebuying the build-defining nodes on every core was a chore, so the first rank of Core Memory keeps them whole.
+    const whole = levels.m_memory > 0 && (u.isKeystone || u.branch === 'synergy');
+    next[u.id] = whole ? levels[u.id] : Math.floor(levels[u.id] * keep + 1e-9);
   }
   next.k_velocity += headStart(levels.m_echo);
   next.b_output += headStart(levels.m_echo);

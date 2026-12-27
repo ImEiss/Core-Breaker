@@ -57,29 +57,29 @@ A new player gets lasers after about 75 s, the first drone after about 2 min 15 
 
 | Player | T1 / P0 | T2 / P1 | T3 / P2 | T4 / P3 | T5 / P4 | T6 / P5 | T7 / P6 | T8 / P7 | Total |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Seated laser + swarm | 6.0 | 4.9 | 5.3 | 4.2 | 6.5 | 5.0 | 11.1 | 15.9 | 58.9 |
-| Kinetic brawler | 4.1 | 5.9 | 6.9 | 5.3 | 10.0 | 7.0 | 9.9 | 10.8 | 59.9 |
-| Balanced hybrid | 4.8 | 5.1 | 7.3 | 5.2 | 6.6 | 4.8 | 6.5 | 9.4 | 49.8 |
+| Seated laser + swarm | 6.0 | 4.9 | 5.3 | 3.7 | 6.5 | 5.6 | 10.4 | 17.7 | 60.0 |
+| Kinetic brawler | 4.1 | 5.9 | 6.9 | 4.2 | 10.9 | 7.6 | 9.1 | 11.5 | 60.2 |
+| Balanced hybrid | 4.8 | 5.1 | 7.5 | 4.2 | 5.2 | 3.8 | 5.7 | 11.1 | 47.4 |
 
 | Player | T9 | T10 | T11 | T12 | T13 | T14 | T15 | T16 | T17 | T18 | T19 | T20 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Seated laser + swarm | 11.9 | 11.4 | 16.0 | 10.1 | 9.5 | 7.7 | 7.9 | 8.6 | 10.9 | 6.1 | 8.1 | 10.4 |
-| Kinetic brawler | 6.4 | 5.8 | 8.2 | 3.8 | 3.7 | 3.1 | 3.1 | 3.5 | 4.8 | 2.4 | 3.3 | 4.6 |
-| Balanced hybrid | 6.8 | 4.9 | 7.6 | 5.4 | 5.0 | 3.9 | 4.1 | 3.8 | 5.3 | 2.8 | 3.6 | 5.1 |
+| Seated laser + swarm | 13.5 | 12.5 | 18.8 | 10.5 | 10.5 | 7.7 | 8.4 | 8.8 | 11.8 | 6.4 | 9.0 | 11.7 |
+| Kinetic brawler | 6.8 | 6.5 | 9.2 | 4.3 | 4.3 | 3.5 | 3.5 | 4.1 | 5.4 | 2.6 | 3.5 | 5.0 |
+| Balanced hybrid | 8.2 | 6.0 | 9.3 | 5.9 | 5.7 | 4.5 | 4.5 | 4.4 | 6.1 | 3.2 | 4.0 | 5.8 |
 
 The same report for a laser player who punches once in a while, and for players who only ever buy the cheapest node:
 
 | Player | T1 / P0 | T2 / P1 | T3 / P2 | T4 / P3 | T5 / P4 | T6 / P5 | T7 / P6 | T8 / P7 | Total |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Seated laser, one punch every 15 s | 5.4 | 4.6 | 5.4 | 4.1 | 6.1 | 5.1 | 8.9 | 12.6 | 52.2 |
-| Seated laser, one punch every 30 s | 5.7 | 4.5 | 5.0 | 4.0 | 5.3 | 4.9 | 8.5 | 13.2 | 51.3 |
-| Seated laser + swarm, always buys the cheapest node | 6.8 | 7.7 | 10.2 | 8.4 | 14.6 | 10.4 | 16.5 | 27.2 | 101.9 |
-| Kinetic brawler, always buys the cheapest node | 5.3 | 7.8 | 9.9 | 8.8 | 16.8 | 10.0 | 10.9 | 12.9 | 82.4 |
-| Balanced hybrid, always buys the cheapest node | 6.3 | 8.4 | 12.5 | 8.8 | 12.3 | 7.1 | 8.0 | 10.8 | 74.2 |
+| Seated laser, one punch every 15 s | 5.4 | 4.6 | 5.6 | 3.4 | 5.4 | 4.8 | 7.5 | 13.5 | 50.3 |
+| Seated laser, one punch every 30 s | 5.7 | 4.5 | 5.1 | 3.2 | 5.5 | 5.1 | 8.8 | 14.4 | 52.3 |
+| Seated laser + swarm, always buys the cheapest node | 6.8 | 7.7 | 10.4 | 7.3 | 12.0 | 8.9 | 16.1 | 27.2 | 96.4 |
+| Kinetic brawler, always buys the cheapest node | 5.3 | 7.8 | 10.1 | 7.2 | 15.4 | 9.4 | 10.0 | 12.6 | 77.8 |
+| Balanced hybrid, always buys the cheapest node | 6.3 | 8.4 | 12.7 | 7.7 | 9.0 | 4.5 | 6.5 | 11.0 | 66.1 |
 
 ### Design decision (confirmed by Colton)
 
-Core Shatter resets shards and the three trees, as in a normal prestige loop, but **lasers stay unlocked** and Core Memory keeps a share of levels. To make the trees fully permanent set `SHATTER_RESETS_TREES = false` in `src/config/balance.ts` and retune HP growth.
+Core Shatter resets shards and the three trees, as in a normal prestige loop, but **lasers stay unlocked** and Core Memory, from its first rank, keeps every keystone and synergy at full rank plus a share of all other ranks. To make the trees fully permanent set `SHATTER_RESETS_TREES = false` in `src/config/balance.ts` and retune HP growth.
 
 ## Verified, and not
 
@@ -91,9 +91,9 @@ The skill tree and heat combat were checked the same way: a save written by the 
 
 ## Known issues
 
-- **Rebuying the tree is a lot of buying.** The simulated hybrid buys about 330 ranks on a tier 7 core, 50 a minute, twice as many as with the old upgrade list. The Buy x10 and max switch softens it. Worth deciding before the visual tree: let Core Memory also keep every keystone and synergy once bought.
+- **Rebuying the tree is still a lot of buying.** With Core Memory the simulated hybrid buys about 270 ranks on a tier 7 core, nearly all of them plain ranks such as Velocity, Beam Output and drones. The Buy x10 and max switch softens it.
 - No keystone or synergy is new at tiers 7 and 8: a player has them all by tier 6 and only adds ranks.
-- From tier 12 on brawler and hybrid clear cores in 2 to 5 minutes, a pure laser player in 6 to 11.
+- From tier 12 on brawler and hybrid clear cores in 3 to 6 minutes, a pure laser player in 6 to 12.
 - The ambience does not count the swarm's resting bonus, so it stays a little quieter than it should in hands-off play.
 
 ## Controls

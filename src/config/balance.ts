@@ -128,7 +128,7 @@ export const THERMAL = {
 export const THERMAL_SHATTER = { cap: 1.5, rate: 1.3, splash: 0.4 } as const;
 /** Punch multiplier at a heat of 0 to 1.5. */
 export const detonation = (heat: number) => 1 + THERMAL.gain * heat ** THERMAL.curve;
-export const detonationMult = (l: number) => 1 + 0.08 * l;
+export const detonationMult = (l: number) => 1 + 0.06 * l;
 export const heatRate = (l: number) => 1 + 0.12 * l;
 export const emberHeat = (l: number) => 0.008 * l;
 /** Burn of a full core, as a share of both beams. It grows while the heat is held: the carver's answer to spending it. */
@@ -153,7 +153,7 @@ export const rallyBonus = (l: number) => 0.08 * l;
 export const CONDUIT = { drones: 12, tick: 0.3 } as const;
 export const conduitShare = (l: number, drones: number) => 0.012 * l * Math.min(CONDUIT.drones, drones);
 export const unityPerLevel = (l: number) => 0.0025 * l;
-export const salvagePerRank = (l: number) => 0.0012 * l;
+export const salvagePerRank = (l: number) => 0.0008 * l;
 export const faultBonus = (l: number) => 0.08 * l;
 /** Seconds of every weapon released by one pulse, and the shortest gap between two. */
 export const CASCADE = { seconds: 1, gap: 1 } as const;
@@ -247,11 +247,11 @@ export const TIER_SCALING = {
     [2400, 10000, 36000, 36000],
     [9800, 25000, 80000, 3.8e5],
     [38000, 1.25e5, 4.6e5, 1.9e6, 5.8e6],
-    [73000, 3.8e5, 1.75e6, 9.5e6, 4.5e7],
-    [5.1e5, 3.8e6, 2.6e7, 2.3e8, 1.1e9],
-    [2.5e6, 2.2e7, 1.7e8, 1.5e9, 6e9],
-    [2.5e7, 8.5e8, 1.3e10, 5e10, 1.4e11],
-    [3.5e8, 5.3e10, 3.6e11, 1.07e12, 3e12],
+    [68000, 3.1e5, 1.35e6, 6.9e6, 3.1e7],
+    [5.9e5, 4.3e6, 3e7, 2.6e8, 1.23e9],
+    [2.8e6, 2.5e7, 1.9e8, 1.7e9, 6.8e9],
+    [2.4e7, 8.1e8, 1.2e10, 4.8e10, 1.3e11],
+    [3.5e8, 5.2e10, 3.5e11, 1.05e12, 3e12],
   ],
   /** Growth per tier after that, by depth: first while the capped nodes fill up, then from `lateTier` on for good. */
   hpGrowth: [7.3, 11, 10, 9.7, 9],
