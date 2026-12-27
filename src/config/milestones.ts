@@ -64,6 +64,15 @@ export const MILESTONES: readonly MilestoneDef[] = [
   { id: 'tier_8', name: 'Omega Protocol', desc: 'Reach tier 8', bonus: 'dark', amount: 0.1, done: (p) => p.tier >= 8 },
 ];
 
+const BONUS_NAME: Record<keyof Bonus, string> = {
+  power: 'all damage', punch: 'punch damage', beam: 'laser damage', swarm: 'swarm damage', yield: 'shards', dark: 'Dark Matter',
+};
+
+/** For example "+5% shards". `strength` as in milestoneBonus. */
+export function milestoneEffect(m: MilestoneDef, strength = 1): string {
+  return `+${Math.round(m.amount * strength * 100)}% ${BONUS_NAME[m.bonus]}`;
+}
+
 /** Bonuses from everything earned. `strength` scales them all (Stellar Legacy). */
 export function milestoneBonus(earned: readonly MilestoneId[], strength = 1): Bonus {
   const b: Bonus = { ...NO_BONUS };

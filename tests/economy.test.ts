@@ -3,7 +3,7 @@ import {
   HUGE, IDLE, UPGRADES, UPGRADE_IDS, WEAKPOINT, computeStats, emptyLevels, formatNumber, offlineHours, speedFactor,
   tierDef, upgradeCost, type Branch, type UpgradeId,
 } from '../src/config/balance';
-import { MILESTONES, milestoneBonus, type MilestoneId } from '../src/config/milestones';
+import { MILESTONES, milestoneBonus, milestoneEffect, type MilestoneId } from '../src/config/milestones';
 import { AUTHORED_TIERS } from '../src/config/tiers';
 import { CoreModel } from '../src/game/coreModel';
 import { SHATTER } from '../src/game/prestige';
@@ -668,6 +668,13 @@ describe('milestones', () => {
       expect(v).toBeLessThanOrEqual(1.3);
     }
     expect(milestoneBonus(every, 2).power - 1).toBeCloseTo(2 * (milestoneBonus(every).power - 1));
+  });
+
+  it('describe their bonus, Stellar Legacy included', () => {
+    const first = MILESTONES.find((m) => m.id === 'first_shatter')!;
+    expect(milestoneEffect(first)).toBe('+5% all damage');
+    expect(milestoneEffect(first, 2)).toBe('+10% all damage');
+    for (const m of MILESTONES) expect(milestoneEffect(m, 1.25)).not.toMatch(/NaN|undefined/);
   });
 
   it('a version 1 save loads with its progress and no false speed record', () => {

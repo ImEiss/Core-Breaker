@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import {
-  BEAM, UPGRADES, formatNumber, tierDef, upgradeCost, type Branch, type UpgradeDef, type UpgradeId,
+  BEAM, UPGRADES, formatNumber, legacyStrength, tierDef, upgradeCost, type Branch, type UpgradeDef, type UpgradeId,
 } from '../config/balance';
+import { MILESTONES, milestoneEffect, type MilestoneDef } from '../config/milestones';
 import type { Effects } from '../game/fx';
 import type { GameSim } from '../game/sim';
 import { HAPTIC_LEVELS, LIMITS, type HapticLevel, type StepKey } from '../vr/calibrationStore';
@@ -63,6 +64,11 @@ const GUIDE: ReadonlyArray<{ text: string; done(sim: GameSim): boolean; ready(si
 ];
 /** Seconds. A step glows for `glow`, then rests dimmed until it can be done; a finished step shows its tick for `tick`. */
 const GUIDE_TIME = { read: 3, glow: 12, tick: 1.8 };
+/** Seconds each earned milestone stays up, with a fade at both ends, and how many may queue before they are summed up as one. */
+const MILESTONE_TIME = 2.5;
+const MILESTONE_FADE = 0.4;
+const MILESTONE_QUEUE = 3;
+const MILESTONE_COLOR = '#ffd24d';
 const GUIDE_COLOR = '#5fe0ff';
 const DONE_COLOR = '#63f5b4';
 
@@ -238,6 +244,9 @@ export class HoloConsole {
   private hoverId = '';
   private notice = '';
   private noticeUntil = 0;
+  /** Milestones waiting for their turn on the status arc; the first is the one showing. */
+  private earned: MilestoneDef[] = [];
+  private earnedAge = 0;
   private branchPage = 0;
   /** Current step of the first-time guide, or -1 when it is over. */
   private guideStep = -1;
@@ -288,6 +297,7 @@ export class HoloConsole {
     this.layout();
     // Also fires when a save is reset or imported.
     sim.on('coreReady', () => this.startGuide());
+    sim.state.on('milestone', (m) => this.earned.push(m));
     this.startGuide();
   }
 
@@ -479,7 +489,37 @@ export class HoloConsole {
 
     this.panels.perf.mesh.visible = this.rig.calibration.perfHud;
     this.updateGuide(dt);
+    this.updateMilestones(dt);
     this.redraw(dt);
+  }
+
+  // ------------------------------------------------------------ milestones
+
+  private updateMilestones(dt: number) {
+    // Forget any that a reset or an import took away again.
+    const owned = this.sim.state.data.milestones;
+    if (this.earned.some((m) => !owned.includes(m.id))) this.earned = this.earned.filter((m) => owned.includes(m.id));
+    if (!this.earned.length) return;
+    this.earnedAge += dt;
+    if (this.earnedAge < MILESTONE_TIME) return;
+    this.earnedAge = 0;
+    if (this.earned.length > MILESTONE_QUEUE) this.earned = [];
+    else this.earned.shift();
+  }
+
+  private milestoneText(): string {
+    const m = this.earned[0];
+    if (!m) return '';
+    // An older save can earn many at once; a minute of them in a row would bury every hint.
+    if (this.earned.length > MILESTONE_QUEUE) return `${this.earned.length} milestones earned`;
+    return `Milestone: ${m.name}   ${milestoneEffect(m, legacyStrength(this.sim.state.data.levels.m_legacy))}`;
+  }
+
+  /** 0..1 in tenths, so a fade costs a handful of canvas uploads rather than one per frame. */
+  private milestoneAlpha(): number {
+    if (!this.earned.length) return 0;
+    const edge = Math.min(this.earnedAge, MILESTONE_TIME - this.earnedAge) / MILESTONE_FADE;
+    return Math.round(Math.min(1, Math.max(0, edge)) * 10) / 10;
   }
 
   // ------------------------------------------------------------ first-time guide
@@ -555,7 +595,8 @@ export class HoloConsole {
       if (p === this.panels.status) {
         if (this.statusTimer > 0) continue;
         if (p.refresh()) {
-          this.statusTimer = 0.1;
+          const alpha = this.milestoneAlpha();
+          this.statusTimer = alpha > 0 && alpha < 1 ? 0.03 : 0.1;
           this.refreshIndex = (this.refreshIndex + k + 1) % this.list.length;
           return;
         }
@@ -801,9 +842,10 @@ export class HoloConsole {
     const lines = [
       `Played ${Math.floor(t / 3600)}h ${Math.floor((t / 60) % 60)}m     Cores shattered ${d.stats.shatters}`,
       `Punches ${formatNumber(d.stats.punches)}     Weakpoints ${formatNumber(d.stats.weakpoints)}     Best streak ${d.stats.bestCombo}`,
+      `Milestones ${d.milestones.length} of ${MILESTONES.length}`,
       'Saves automatically every 10 seconds',
     ];
-    lines.forEach((l, i) => text(p.g, l, 40, 540 + i * 52, 30, i === 2 ? MUTED : INK, 500, 'left', 944));
+    lines.forEach((l, i) => text(p.g, l, 40, 528 + i * 50, 30, i === 3 ? MUTED : INK, 500, 'left', 944));
   }
 
   private currentHint() {
@@ -816,7 +858,7 @@ export class HoloConsole {
     const s = sim.state;
     return [
       formatNumber(s.data.shards), s.data.dark, c.def.tier, c.layer, Math.ceil(c.layerFraction * 200),
-      Math.ceil((c.shield / (c.shieldMax || 1)) * 50), Math.round(sim.heat * 40), sim.overheated > 0, sim.combo, this.currentHint(),
+      Math.ceil((c.shield / (c.shieldMax || 1)) * 50), Math.round(sim.heat * 40), sim.overheated > 0, sim.combo, this.milestoneText() || this.currentHint(), this.milestoneAlpha(),
     ].join('|');
   }
 
@@ -860,7 +902,13 @@ export class HoloConsole {
       const t = sim.combo > 0 ? `Streak ${sim.combo}  +${Math.round(sim.comboBonus * 100)}%` : 'Streak 0';
       text(g, t, 984, 194, 34, sim.combo > 0 ? BRANCH_STYLE.kinetic.color : MUTED, 700, 'right');
     }
+    const milestone = this.milestoneText();
     const hint = this.currentHint();
-    if (hint) text(g, hint, 512, 258, 34, '#ffe6a8', 600, 'center', 944);
+    if (milestone) {
+      g.globalAlpha = this.milestoneAlpha();
+      box(g, 40, 216, 944, 56, 16, hexAlpha(MILESTONE_COLOR, 0.18), MILESTONE_COLOR, 3);
+      text(g, milestone, 512, 256, 36, MILESTONE_COLOR, 700, 'center', 910);
+      g.globalAlpha = 1;
+    } else if (hint) text(g, hint, 512, 258, 34, '#ffe6a8', 600, 'center', 944);
   }
 }
