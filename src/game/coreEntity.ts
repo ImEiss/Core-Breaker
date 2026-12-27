@@ -635,7 +635,6 @@ export class CoreEntity {
     this.beltOpen = 0;
     if (mechanics.belt) this.configureBelt(mechanics.belt);
     this.rebuilt = true;
-    this.imploded = false;
     this.showLayer();
     this.unfold = 1;
   }
