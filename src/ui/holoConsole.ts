@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { VOLUME_MAX, type AudioSettings, type Volume } from '../audio/audioSettings';
+import { BEAM, formatMult, formatNumber, legacyStrength, tierDef } from '../config/balance';
 import {
-  BEAM, UPGRADES, formatMult, formatNumber, legacyStrength, tierDef, upgradeCost, type Branch, type UpgradeDef, type UpgradeId,
-} from '../config/balance';
+  BRANCH_NODES, missingParents, nodeCost, visibility, type Branch, type Levels, type NodeId, type SkillNode,
+} from '../config/skillTree';
 import { MILESTONES, milestoneEffect, type MilestoneDef } from '../config/milestones';
 import type { Effects } from '../game/fx';
 import { prestigePreview } from '../game/prestigePreview';
@@ -10,10 +11,14 @@ import type { GameSim } from '../game/sim';
 import { HAPTIC_LEVELS, LIMITS, type HapticLevel, type StepKey } from '../vr/calibrationStore';
 import type { XrRig } from '../vr/xrRig';
 
-export type Page = 'beam' | 'meta' | 'settings' | 'sound' | 'system';
+export type Page = 'beam' | 'synergy' | 'darkMatter' | 'settings' | 'sound' | 'system';
 
 export interface ConsoleActions {
-  buy(id: UpgradeId): void;
+  /** Buys up to `bulk` ranks. */
+  buy(id: NodeId): void;
+  /** Ranks per press: 1, 10 or Infinity. */
+  bulk: number;
+  cycleBulk(): void;
   toggleMode(): void;
   recenter(): void;
   toggleMute(): void;
@@ -34,9 +39,11 @@ export const BRANCH_STYLE: Record<Branch, { title: string; sub: string; color: s
   kinetic: { title: 'KINETIC', sub: 'Brawler', color: '#ff9d5c' },
   beam: { title: 'BEAM', sub: 'Precision', color: '#5fe0ff' },
   swarm: { title: 'SWARM', sub: 'Automation', color: '#63f5b4' },
-  meta: { title: 'DARK MATTER', sub: 'Permanent', color: '#cf95ff' },
+  synergy: { title: 'SYNERGY', sub: 'Two trees at once', color: '#ffd24d' },
+  darkMatter: { title: 'DARK MATTER', sub: 'Permanent', color: '#cf95ff' },
 };
 
+const KEYSTONE_COLOR = '#ffd24d';
 const FONT = 'system-ui, "Segoe UI", Roboto, sans-serif';
 const INK = '#eaf2ff';
 const MUTED = '#93a4c4';
@@ -73,6 +80,10 @@ const MILESTONE_QUEUE = 3;
 const MILESTONE_COLOR = '#ffd24d';
 const GUIDE_COLOR = '#5fe0ff';
 const DONE_COLOR = '#63f5b4';
+
+export const bulkLabel = (n: number) => `Buy ${Number.isFinite(n) ? `x${n}` : 'max'}`;
+/** What a silhouette still waits for, for example "Needs Prism Split + Mining Drones". */
+export const needs = (levels: Levels, n: SkillNode) => `Needs ${missingParents(levels, n.id).map((p) => p.name).join(' + ')}`;
 
 /** One curved sheet with a canvas on it. Redraws only when its key changes. */
 class Panel {
@@ -204,11 +215,12 @@ export function hintFor(sim: GameSim, vr: boolean): string {
     if (s.buyStatus('b_unlock') === 'ok') return `Dual Focus Lasers ready: ${shop}`;
     if (d.levels.k_velocity === 0 && s.buyStatus('k_velocity') === 'ok') return `Upgrade available: ${shop}`;
     if (sim.weakpoints.length) return 'Strike the glowing crystal for a massive crit';
-    return `Lasers unlock at ${formatNumber(upgradeCost('b_unlock', 0))} shards`;
+    return `Lasers unlock at ${formatNumber(nodeCost('b_unlock', 0))} shards`;
   }
+  if (sim.coreHeat >= 1 && d.stats.shatters < 3) return vr ? 'Core Heat is full: punch now to detonate it' : 'Core Heat is full: click the core to detonate it';
   if (sim.inSweetSpot && (sim.firing[0] || sim.firing[1])) return 'SWEET SPOT: release now to vent a burst';
   if (d.stats.shatters > 0 && d.dark >= 5 && s.buyStatus('m_yield') === 'ok') return 'Spend Dark Matter: open DARK MATTER on the console';
-  if (sim.core.shield > 0) return 'Shield up: fists and weakpoints break it fastest';
+  if (sim.core.shield > 0) return sim.core.shieldRecovering ? 'The shield is recovering: keep hitting it' : 'Shield up: fists and weakpoints break it fastest';
   if (d.levels.b_output === 0 && d.tier === 1) return vr ? 'Hold the triggers to fire. Release when gold' : 'Hold right mouse or E to fire. Release when gold';
   if (d.levels.s_drone === 0 && s.buyStatus('s_drone') === 'ok') return 'Your first Mining Drone is ready to buy';
   return '';
@@ -249,7 +261,8 @@ export class HoloConsole {
   /** Milestones waiting for their turn on the status arc; the first is the one showing. */
   private earned: MilestoneDef[] = [];
   private earnedAge = 0;
-  private branchPage = 0;
+  /** Page of each branch's list, so the side panels and the center turn on their own. */
+  private branchPage: Record<Branch, number> = { kinetic: 0, beam: 0, swarm: 0, synergy: 0, darkMatter: 0 };
   /** Current step of the first-time guide, or -1 when it is over. */
   private guideStep = -1;
   private guideAge = 0;
@@ -269,7 +282,7 @@ export class HoloConsole {
       center: new Panel(1024, 740, P, bend,
         () => this.page + this.centerKey(), (p) => this.drawCenter(p)),
       swarm: new Panel(1024, 740, P, bend, branch(() => 'swarm'), (p) => this.drawBranch(p, 'swarm')),
-      strip: new Panel(1024, 132, P, bend, () => `${this.page}${rig.mode}${this.metaReady()}`, (p) => this.drawStrip(p)),
+      strip: new Panel(1024, 132, P, bend, () => `${this.page}${rig.mode}${this.ready('darkMatter')}${this.ready('synergy')}`, (p) => this.drawStrip(p)),
       status: new Panel(1024, 300, 0.62, 1.1, () => this.statusKey(), (p) => this.drawStatus(p)),
       perf: new Panel(512, 72, P / 2, bend, () => this.perfKey(), (p) => this.drawPerf(p)),
       guide: new Panel(1024, 128, 0.56, 1.1, () => `${this.guideStep}${this.guideDone >= 0}`, (p) => this.drawGuide(p)),
@@ -629,23 +642,30 @@ export class HoloConsole {
 
   // ------------------------------------------------------------ drawing
 
-  private metaReady(): boolean {
-    return UPGRADES.some((u) => u.branch === 'meta' && this.sim.state.buyStatus(u.id) === 'ok');
+  private ready(branch: Branch): boolean {
+    return BRANCH_NODES[branch].some((n) => this.sim.state.buyStatus(n.id) === 'ok');
+  }
+
+  /** Nodes the player may know about, in tree order. Maxed ones sink to the end, so the first page is always for shopping. */
+  private listed(b: Branch): SkillNode[] {
+    const { levels } = this.sim.state.data;
+    const seen = BRANCH_NODES[b].filter((n) => visibility(levels, n.id) !== 'hidden');
+    const maxed = (n: SkillNode) => levels[n.id] >= n.maxRank;
+    return [...seen.filter((n) => !maxed(n)), ...seen.filter(maxed)];
   }
 
   /** Redraw key: levels, statuses and progress in 5% steps, not every shard. */
   private branchKey(b: Branch): string {
     const s = this.sim.state;
-    let k = b;
-    if (b === 'meta') {
+    let k: string = `${b}${this.branchPage[b]}x${this.act.bulk}`;
+    if (b === 'darkMatter') {
       const { dark, progress, nextPower } = prestigePreview(s.data, this.sim.core);
-      (k as string) += `|${dark}|${Math.floor(progress * 100)}|${nextPower}`;
+      k += `|${dark}|${Math.floor(progress * 100)}|${nextPower}`;
     }
-    for (const u of UPGRADES) {
-      if (u.branch !== b) continue;
-      const level = s.data.levels[u.id];
-      const wallet = b === 'meta' ? s.data.dark : s.data.shards;
-      (k as string) += `|${level}${s.buyStatus(u.id)}${Math.floor(Math.min(1, wallet / upgradeCost(u.id, level)) * 20)}`;
+    // Hidden nodes count too: whichever one appears next moves the pages.
+    for (const n of BRANCH_NODES[b]) {
+      const level = s.data.levels[n.id];
+      k += `|${level}${s.buyStatus(n.id)}${missingParents(s.data.levels, n.id).length}${Math.floor(Math.min(1, s.wallet(n.id) / nodeCost(n.id, level)) * 20)}`;
     }
     return k;
   }
@@ -660,20 +680,25 @@ export class HoloConsole {
     const style = BRANCH_STYLE[b];
     this.frame(p, style.color);
     text(g, style.title, 40, 66, 44, style.color, 800);
-    const all = UPGRADES.filter((u) => u.branch === b);
-    const pages = Math.ceil(all.length / ROWS_PER_PAGE);
-    const at = Math.min(this.branchPage, pages - 1);
+    const all = this.listed(b);
+    const pages = Math.max(1, Math.ceil(all.length / ROWS_PER_PAGE));
+    const at = Math.min(this.branchPage[b], pages - 1);
+    if (b !== 'darkMatter') this.button(p, 440, 12, 160, 70, bulkLabel(this.act.bulk), this.act.bulk > 1, style.color, this.act.cycleBulk, 30);
     if (pages > 1) {
-      const turn = (by: number) => () => (this.branchPage = (at + by + pages) % pages);
+      const turn = (by: number) => () => (this.branchPage[b] = (at + by + pages) % pages);
       this.button(p, 624, 12, 120, 70, '\u25c0', false, style.color, turn(-1));
       text(g, `${at + 1} / ${pages}`, 812, 60, 34, INK, 700, 'center');
       this.button(p, 880, 12, 120, 70, '\u25b6', false, style.color, turn(1));
-    } else text(g, style.sub, p.pxW - 40, 64, 32, MUTED, 500, 'right');
+    } else if (b === 'darkMatter') text(g, style.sub, p.pxW - 40, 64, 32, MUTED, 500, 'right');
     const defs = all.slice(at * ROWS_PER_PAGE, (at + 1) * ROWS_PER_PAGE);
-    if (b === 'meta') this.drawPrestige(p);
-    const top = b === 'meta' ? 126 : 92, gap = b === 'meta' ? 7 : 10;
-    // A short last page keeps the row height of a full one.
-    const slots = pages > 1 ? ROWS_PER_PAGE : defs.length;
+    if (b === 'darkMatter') this.drawPrestige(p);
+    if (all.length === 0) {
+      text(g, 'Synergies join two trees', p.pxW / 2, 340, 40, INK, 700, 'center');
+      text(g, 'Buy ranks in different trees to reveal them', p.pxW / 2, 392, 30, MUTED, 500, 'center', 900);
+    }
+    const top = b === 'darkMatter' ? 126 : 92, gap = b === 'darkMatter' ? 7 : 10;
+    // Rows never change height, so a list that grows does not move under the player's finger.
+    const slots = ROWS_PER_PAGE;
     const rowH = (p.pxH - top - 24 - gap * (slots - 1)) / slots;
     defs.forEach((u, i) => this.drawRow(p, u, 24, top + i * (rowH + gap), p.pxW - 48, rowH, style.color));
   }
@@ -681,19 +706,19 @@ export class HoloConsole {
   /** One line under the title: what this shatter pays, how close it is, and what spending it would do. */
   private drawPrestige(p: Panel) {
     const { dark, progress, power, nextPower } = prestigePreview(this.sim.state.data, this.sim.core);
-    text(p.g, `Shatter pays +${formatNumber(dark)}   ${Math.floor(progress * 100)}% there`, 40, 112, 28, BRANCH_STYLE.meta.color, 700, 'left', 460);
+    text(p.g, `Shatter pays +${formatNumber(dark)}   ${Math.floor(progress * 100)}% there`, 40, 112, 28, BRANCH_STYLE.darkMatter.color, 700, 'left', 460);
     text(p.g, `Might ${formatMult(power)}  \u2192  ${formatMult(nextPower)} if spent`, p.pxW - 40, 112, 28, INK, 600, 'right', 460);
   }
 
-  private drawRow(p: Panel, u: UpgradeDef, x: number, y: number, w: number, h: number, color: string) {
+  private drawRow(p: Panel, u: SkillNode, x: number, y: number, w: number, h: number, color: string) {
     const g = p.g;
     const s = this.sim.state;
     const level = s.data.levels[u.id];
     const status = s.buyStatus(u.id);
-    const cost = upgradeCost(u.id, level);
-    const wallet = u.branch === 'meta' ? s.data.dark : s.data.shards;
+    const cost = nodeCost(u.id, level);
+    const wallet = s.wallet(u.id);
     const ok = status === 'ok';
-    box(g, x, y, w, h, 20, ok ? hexAlpha(color, 0.17) : 'rgba(255,255,255,0.045)', ok ? color : 'rgba(255,255,255,0.10)', ok ? 3 : 2);
+    box(g, x, y, w, h, 20, ok ? hexAlpha(color, 0.17) : 'rgba(255,255,255,0.045)', ok ? color : u.isKeystone ? hexAlpha(KEYSTONE_COLOR, 0.5) : 'rgba(255,255,255,0.10)', ok ? 3 : 2);
     const dim = status === 'locked' ? 0.45 : 1;
     g.globalAlpha = dim;
     const buttonW = 236;
@@ -704,9 +729,10 @@ export class HoloConsole {
     text(g, u.name, x + 24, line - 16, 38, INK, 700, 'left', textW - 110);
     g.font = `700 38px ${FONT}`;
     const nameW = Math.min(textW - 110, g.measureText(u.name).width);
-    if (u.max > 1) text(g, `Lv ${level}`, x + 40 + nameW, line - 16, 28, color, 600);
-    text(g, u.desc, x + 24, line + 18, 26, MUTED, 500, 'left', textW);
-    const effect = status === 'maxed' ? u.effect(level) : `${u.effect(level)}  \u2192  ${u.effect(level + 1)}`;
+    if (u.isKeystone) text(g, '\u25c6 KEYSTONE', x + 40 + nameW, line - 16, 24, KEYSTONE_COLOR, 700, 'left', Math.max(40, w - buttonW - 90 - nameW));
+    else text(g, `${level} / ${u.maxRank}`, x + 40 + nameW, line - 16, 28, color, 600);
+    text(g, u.description, x + 24, line + 18, 26, MUTED, 500, 'left', textW);
+    const effect = status === 'locked' ? needs(s.data.levels, u) : status === 'maxed' ? u.effect(level) : `${u.effect(level)}  \u2192  ${u.effect(level + 1)}`;
     text(g, effect, x + 24, line + 50, 26, ok ? INK : '#c3cee4', 600, 'left', textW);
 
     const bx = x + w - buttonW - 14, bh = Math.min(84, h - 24), by = mid - bh / 2;
@@ -720,7 +746,7 @@ export class HoloConsole {
       g.fillRect(bx, by, buttonW * Math.min(1, wallet / cost), bh);
       g.restore();
     }
-    const label = status === 'maxed' ? (u.max === 1 ? 'ONLINE' : 'MAX') : status === 'locked' ? 'LOCKED' : formatNumber(cost);
+    const label = status === 'maxed' ? (u.maxRank === 1 ? 'ONLINE' : 'MAX') : status === 'locked' ? 'LOCKED' : formatNumber(cost);
     text(g, label, bx + buttonW / 2, by + bh / 2 + 14, 40, ok ? '#06101f' : INK, 800, 'center', buttonW - 20);
     g.globalAlpha = 1;
     p.regions.push({ x, y, w, h, run: () => this.act.buy(u.id) });
@@ -733,28 +759,33 @@ export class HoloConsole {
   }
 
   setPage(page: Page) {
-    this.branchPage = 0;
+    if (page === 'synergy' || page === 'darkMatter') this.branchPage[page] = 0;
     this.page = this.page === page ? 'beam' : page;
   }
 
   private drawStrip(p: Panel) {
     this.frame(p, '#7f93bd');
-    const meta = BRANCH_STYLE.meta.color;
-    const y = 18, h = 96, gap = 14, w = (1024 - 40 - gap * 4) / 5;
-    const at = (i: number) => 20 + i * (w + gap);
-    const blue = '#7fb4ff', size = 29;
-    this.button(p, at(0), y, w, h, this.rig.mode === 'seated' ? 'Seated' : 'Standing', false, blue, this.act.toggleMode, size);
-    this.button(p, at(1), y, w, h, 'Recenter', false, blue, this.act.recenter, size);
-    this.button(p, at(2), y, w, h, this.metaReady() ? 'Dark Matter \u25cf' : 'Dark Matter', this.page === 'meta', meta, () => this.setPage('meta'), size);
-    this.button(p, at(3), y, w, h, 'Settings', this.page === 'settings' || this.page === 'sound', blue, () => this.setPage(this.page === 'sound' ? 'sound' : 'settings'), size);
-    this.button(p, at(4), y, w, h, 'System', this.page === 'system', blue, () => this.setPage('system'), size);
+    const dark = BRANCH_STYLE.darkMatter.color, gold = BRANCH_STYLE.synergy.color;
+    const y = 18, h = 96, gap = 10;
+    const widths = [140, 144, 164, 210, 142, 134];
+    const at = (i: number) => 20 + widths.slice(0, i).reduce((a, w) => a + w + gap, 0);
+    const blue = '#7fb4ff', size = 28;
+    const open = (page: Page) => () => this.setPage(page);
+    const dot = (b: Branch) => (this.ready(b) ? ' \u25cf' : '');
+    const { page } = this;
+    this.button(p, at(0), y, widths[0]!, h, this.rig.mode === 'seated' ? 'Seated' : 'Standing', false, blue, this.act.toggleMode, size);
+    this.button(p, at(1), y, widths[1]!, h, 'Recenter', false, blue, this.act.recenter, size);
+    this.button(p, at(2), y, widths[2]!, h, `Synergy${dot('synergy')}`, page === 'synergy', gold, open('synergy'), size);
+    this.button(p, at(3), y, widths[3]!, h, `Dark Matter${dot('darkMatter')}`, page === 'darkMatter', dark, open('darkMatter'), size);
+    this.button(p, at(4), y, widths[4]!, h, 'Settings', page === 'settings' || page === 'sound', blue, open(page === 'sound' ? 'sound' : 'settings'), size);
+    this.button(p, at(5), y, widths[5]!, h, 'System', page === 'system', blue, open('system'), size);
   }
 
   private centerKey(): string {
     if (this.page === 'system') return this.systemKey();
     if (this.page === 'sound') return `${this.audio.version}|${this.rig.calibration.version}|${this.sim.state.data.settings.muted}`;
     if (this.page === 'settings') return `${this.rig.mode}${this.rig.calibration.version}`;
-    return `${this.branchPage}${this.branchKey(this.page)}`;
+    return this.branchKey(this.page);
   }
 
   private drawCenter(p: Panel) {
@@ -926,7 +957,7 @@ export class HoloConsole {
     const s = sim.state;
     return [
       formatNumber(s.data.shards), s.data.dark, c.def.tier, c.layer, Math.ceil(c.layerFraction * 200),
-      Math.ceil((c.shield / (c.shieldMax || 1)) * 50), Math.round(sim.heat * 40), sim.overheated > 0, sim.combo, this.milestoneText() || this.currentHint(), this.milestoneAlpha(),
+      Math.ceil((c.shield / (c.shieldMax || 1)) * 50), Math.round(sim.heat * 40), Math.round(sim.coreHeat * 40), sim.exposed > 0, sim.core.shieldRecovering, Math.round(sim.armor * 20), sim.overheated > 0, sim.combo, this.milestoneText() || this.currentHint(), this.milestoneAlpha(),
     ].join('|');
   }
 
@@ -942,7 +973,7 @@ export class HoloConsole {
     text(g, `Tier ${def.tier}`, 512, 48, 30, MUTED, 600, 'center');
     text(g, def.name, 512, 90, 40, accent, 700, 'center', 380);
     if (data.dark > 0 || data.stats.shatters > 0) {
-      text(g, formatNumber(data.dark), 984, 64, 54, BRANCH_STYLE.meta.color, 800, 'right', 270);
+      text(g, formatNumber(data.dark), 984, 64, 54, BRANCH_STYLE.darkMatter.color, 800, 'right', 270);
       text(g, 'dark matter', 984, 96, 26, MUTED, 600, 'right');
     }
 
@@ -958,17 +989,28 @@ export class HoloConsole {
     }
 
     if (derived.lasers) {
-      text(g, 'Heat', 40, 192, 28, MUTED, 600);
+      // The laser's own temperature is the thin bar; the thick one is the charge a punch sets off.
       const x = 116, wBar = 520;
-      box(g, x, 170, wBar, 24, 8, 'rgba(255,255,255,0.09)');
+      box(g, x, 162, wBar, 10, 5, 'rgba(255,255,255,0.09)');
       const s0 = derived.sweetStart;
-      box(g, x + wBar * s0, 170, wBar * (BEAM.sweetEnd - s0), 24, 4, 'rgba(255,210,77,0.4)');
+      box(g, x + wBar * s0, 162, wBar * (BEAM.sweetEnd - s0), 10, 3, 'rgba(255,210,77,0.4)');
       const color = sim.overheated > 0 ? '#ff4a2a' : sim.inSweetSpot ? '#ffd24d' : '#5fe0ff';
-      if (sim.heat > 0.01) box(g, x, 170, Math.max(8, wBar * sim.heat), 24, 8, color);
+      text(g, 'Laser', 40, 174, 22, MUTED, 600);
+      if (sim.heat > 0.01) box(g, x, 162, Math.max(8, wBar * sim.heat), 10, 5, color);
+
+      const ready = sim.coreHeat >= 1, hot = ready ? '#ffb13d' : '#ff7a3d';
+      text(g, 'Core', 40, 202, 26, ready ? hot : MUTED, 700);
+      box(g, x, 180, wBar, 26, 8, 'rgba(255,255,255,0.09)');
+      if (sim.coreHeat > 0.01) box(g, x, 180, Math.max(8, (wBar * sim.coreHeat) / derived.heatCap), 26, 8, hot);
+      if (derived.heatCap > 1) box(g, x + wBar / derived.heatCap - 2, 180, 4, 26, 0, 'rgba(255,255,255,0.7)');
+      text(g, ready ? `${Math.round(sim.coreHeat * 100)}%  PUNCH` : `${Math.round(sim.coreHeat * 100)}%`, x + wBar / 2, 201, 22, ready ? '#1c0d02' : INK, 800, 'center');
     }
+    const armor = Math.round(sim.armor * 100);
+    const state = sim.exposed > 0 ? 'Cracked open' : c.shieldRecovering ? 'Shield recovering' : armor > 0 ? `Armor ${armor}%` : '';
+    if (state) text(g, state, 654, 202, 24, sim.exposed > 0 ? BRANCH_STYLE.synergy.color : MUTED, 700, 'left', 130);
     if (derived.comboMax > 0) {
       const t = sim.combo > 0 ? `Streak ${sim.combo}  +${Math.round(sim.comboBonus * 100)}%` : 'Streak 0';
-      text(g, t, 984, 194, 34, sim.combo > 0 ? BRANCH_STYLE.kinetic.color : MUTED, 700, 'right');
+      text(g, t, 984, 198, 30, sim.combo > 0 ? BRANCH_STYLE.kinetic.color : MUTED, 700, 'right', 190);
     }
     const milestone = this.milestoneText();
     const hint = this.currentHint();

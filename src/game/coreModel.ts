@@ -42,7 +42,9 @@ export class CoreModel {
   reactorHp: number;
   /** True while any plate is knitting back together. */
   regrowing = false;
-  private idle = 0;
+  /** Seconds the last hit still keeps the shield from recovering, and shield HP this one has recovered. */
+  private pressure = 0;
+  private recovered = 0;
   /** Per plate: seconds since the last hit, and HP regrown so far. */
   private rested: Float64Array = new Float64Array(0);
   private regrown: Float64Array = new Float64Array(0);
@@ -108,7 +110,8 @@ export class CoreModel {
     if (this.shieldPhasesLeft <= 0 || this.shieldMax <= 0) return false;
     this.shieldPhasesLeft--;
     this.shield = this.shieldMax;
-    this.idle = 0;
+    this.pressure = SHIELD.regenDelay;
+    this.recovered = 0;
     return true;
   }
 
@@ -141,11 +144,21 @@ export class CoreModel {
     return this.def.mechanics.crust !== null && this.regrown[index] === 0;
   }
 
-  /** Shield and crust upkeep. Each recovers only where nothing is hitting it. */
-  update(dt: number) {
-    this.idle += dt;
-    if (this.shield > 0 && this.shield < this.shieldMax && this.idle > SHIELD.regenDelay) {
-      this.shield = Math.min(this.shieldMax, this.shield + this.shieldMax * SHIELD.regenPerSecond * dt);
+  get shieldRecovering() {
+    return this.def.shieldRegen > 0 && this.shield > 0 && this.shield < this.shieldMax && this.pressure <= 0
+      && this.recovered < this.shieldMax * SHIELD.regenBudget;
+  }
+
+  /** Shield and crust upkeep. Each recovers only where nothing is hitting it. `regen` scales the shield's recovery. */
+  update(dt: number, regen = 1) {
+    this.pressure = Math.max(0, this.pressure - dt);
+    if (this.shieldRecovering) {
+      const gain = Math.min(
+        this.shieldMax * this.def.shieldRegen * regen * dt, this.shieldMax - this.shield,
+        this.shieldMax * SHIELD.regenBudget - this.recovered,
+      );
+      this.shield += gain;
+      this.recovered += gain;
     }
     this.regrow(dt);
   }
@@ -166,16 +179,17 @@ export class CoreModel {
     }
   }
 
-  damage(dir: Vec3, amount: number, source: DamageSource): DamageReport {
+  /** `shieldMult` scales the hit against a shield; `pass` is the share that gets through armor to plates and reactor. */
+  damage(dir: Vec3, amount: number, source: DamageSource, shieldMult = 1, pass = 1): DamageReport {
     const r: DamageReport = {
       dealt: 0, broken: [], shieldHit: false, shieldBroke: false, shieldRaised: false, layerCleared: false, destroyed: false,
     };
     if (!(amount > 0) || this.destroyed) return r;
-    this.idle = 0;
+    this.pressure = Math.max(this.pressure, SHIELD.suppress[source]);
     let left = amount;
 
     if (this.shield > 0) {
-      const factor = SHIELD[source];
+      const factor = SHIELD[source] * shieldMult;
       const effective = left * factor;
       r.shieldHit = true;
       if (effective < this.shield) {
@@ -189,6 +203,7 @@ export class CoreModel {
       r.shieldBroke = true;
     }
 
+    left *= pass;
     if (this.atReactor) {
       const d = Math.min(left, this.reactorHp);
       this.reactorHp -= d;

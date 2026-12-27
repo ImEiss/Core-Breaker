@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { META_POWER, UPGRADES, tierDef, upgradeCost, type UpgradeId } from '../src/config/balance';
+import { META_POWER, tierDef } from '../src/config/balance';
+import { SKILL_NODES, nodeCost } from '../src/config/skillTree';
 import { CoreModel } from '../src/game/coreModel';
 import { applyShatter, shatterReward } from '../src/game/prestige';
 import { prestigePreview } from '../src/game/prestigePreview';
@@ -75,19 +76,59 @@ describe('pacing across prestiges', () => {
     });
   }
 
-  it('no upgrade is a trap: refusing it never makes eight cores much faster', () => {
-    const total = (id: ArchetypeId, ban: UpgradeId[]) =>
-      mean(SEEDS.map((seed) => simulate(ARCHETYPES[id], { cores: 8, seed, ban }).cores.reduce((sum, c) => sum + c.seconds, 0)));
-    // Each tree is judged by the player who lives by it. Purchase order alone moves a total by several percent.
-    const judge: Array<[ArchetypeId, UpgradeId[]]> = [
-      ['brawler', ['k_shock', 'k_combo', 'k_crit', 's_siphon', 'm_yield', 'm_memory', 'm_sight', 'm_crit']],
-      ['laser', ['b_split', 'b_surge', 'b_magnet', 's_drone', 's_saw', 's_pylon', 'm_yield', 'm_overclock']],
-    ];
-    for (const [id, ids] of judge) {
-      const base = total(id, []);
-      for (const ban of ids) expect(total(id, [ban]) / base, `${id} without ${ban}`).toBeGreaterThan(0.85);
+  const total = (id: ArchetypeId, from = 0) => clears(id).slice(from).reduce((x, y) => x + y, 0);
+
+  it('the hybrid leads slightly and no pure style falls far behind', () => {
+    for (const pure of ['laser', 'brawler'] as const) {
+      expect(total(pure) / total('hybrid'), pure).toBeGreaterThan(0.95);
+      expect(total(pure) / total('hybrid'), pure).toBeLessThan(1.35);
     }
-  }, 20000);
+  });
+
+  it('the hybrid really carves and detonates: a few punches a minute, most of them into full heat', () => {
+    for (const { cores } of runs('hybrid')) {
+      for (const c of cores.slice(1)) {
+        const minutes = c.seconds / MIN;
+        expect(c.detonations / minutes, `tier ${c.tier}`).toBeGreaterThan(4);
+        expect(c.punches / minutes, `tier ${c.tier}`).toBeLessThan(40);
+      }
+    }
+  });
+
+  it('tiers 3, 5, 7 and 8 are walls after the tier before them', () => {
+    const c = clears('hybrid');
+    for (const wall of [3, 5, 7, 8]) expect(c[wall - 1]! / c[wall - 2]!, `tier ${wall}`).toBeGreaterThan(1.1);
+    expect(c[3]! / c[2]!).toBeLessThan(1);
+    expect(c[5]! / c[4]!).toBeLessThan(1);
+  });
+
+  it('every tier up to 6 reveals a keystone or synergy the hybrid did not have before', () => {
+    const seen = new Set<string>();
+    for (const c of runs('hybrid')[0]!.cores.slice(0, 5)) {
+      expect(c.owned.some((id) => !seen.has(id)), `tier ${c.tier}`).toBe(true);
+      c.owned.forEach((id) => seen.add(id));
+    }
+  });
+});
+
+describe('endless tiers', () => {
+  for (const id of ARCHETYPE_IDS) {
+    it(`${ARCHETYPES[id].name}: tiers 9 to 20 stay between one minute and half an hour`, () => {
+      const { cores, sim } = simulate(ARCHETYPES[id], { cores: 20, seed: 1 });
+      expect(cores).toHaveLength(20);
+      for (const c of cores.slice(8)) {
+        expect(c.seconds, `tier ${c.tier}`).toBeGreaterThan(MIN);
+        expect(c.seconds, `tier ${c.tier}`).toBeLessThan(30 * MIN);
+      }
+      checkFinite(sim);
+    });
+
+    it(`${ARCHETYPES[id].name}: a shopper who only ever buys the cheapest node is slower, never stuck`, () => {
+      const { cores } = simulate(ARCHETYPES[id], { cores: 12, seed: 1, careless: true });
+      expect(cores).toHaveLength(12);
+      for (const c of cores) expect(c.seconds, `tier ${c.tier}`).toBeLessThan(35 * MIN);
+    });
+  }
 });
 
 describe('prestige preview', () => {
@@ -107,11 +148,11 @@ describe('prestige preview', () => {
   it('shows the Might that payout and wallet can buy, and nothing that they cannot', () => {
     const s = newSave();
     expect(prestigePreview(s, new CoreModel(1))).toMatchObject({ dark: 12, power: 1, nextPower: META_POWER });
-    s.dark = upgradeCost('m_power', 0) + upgradeCost('m_power', 1) - 12;
+    s.dark = nodeCost('m_power', 0) + nodeCost('m_power', 1) - 12;
     expect(prestigePreview(s, new CoreModel(1)).nextPower).toBeCloseTo(META_POWER ** 2);
     s.dark--;
     expect(prestigePreview(s, new CoreModel(1)).nextPower).toBeCloseTo(META_POWER);
-    s.levels.m_power = UPGRADES.find((u) => u.id === 'm_power')!.max;
+    s.levels.m_power = SKILL_NODES.find((u) => u.id === 'm_power')!.maxRank;
     const maxed = prestigePreview(s, new CoreModel(1));
     expect(maxed.nextPower).toBe(maxed.power);
   });

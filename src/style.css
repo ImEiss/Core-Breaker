@@ -32,6 +32,8 @@ canvas { display: block; touch-action: none; outline: none; }
 .row { display: flex; width: 100%; gap: 12px; align-items: center; text-align: left; margin-bottom: 6px; }
 .hud .row { white-space: normal; padding: 9px 12px; }
 .row .main { flex: 1; display: grid; gap: 1px; }
+.row[hidden] { display: none; }
+.row .keystone::before { content: '\25c6 '; color: #ffd24d; }
 .row em { font-style: normal; font-weight: 500; color: var(--c); }
 .row small { color: #a3b2cf; font-size: 12px; }
 .row .cost { font-weight: 700; min-width: 64px; text-align: right; }

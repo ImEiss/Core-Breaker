@@ -1,13 +1,11 @@
-import {
-  UPGRADE_BY_ID, UPGRADE_IDS, clampFinite, computeStats, emptyLevels, legacyStrength, offlineShards, upgradeCost,
-  type Levels, type Stats, type UpgradeId,
-} from '../config/balance';
+import { clampFinite, computeStats, headStart, legacyStrength, offlineShards, type Stats } from '../config/balance';
+import { NODE_BY_ID, NODE_IDS, emptyLevels, nodeCost, retiredRefund, unlocked, type Levels, type NodeId } from '../config/skillTree';
 import { MILESTONES, milestoneBonus, type Bonus, type MilestoneDef, type MilestoneId, type Progress } from '../config/milestones';
 import type { CoreSave } from './coreModel';
 import { Emitter } from './events';
 
 export const SAVE_KEY = 'core-breaker-save';
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 
 export type PlayMode = 'seated' | 'standing';
 
@@ -37,7 +35,7 @@ export type BuyStatus = 'ok' | 'maxed' | 'locked' | 'poor';
 export interface StateEvents {
   /** Anything the UI shows may have changed. */
   change: void;
-  purchase: { id: UpgradeId; level: number };
+  purchase: { id: NodeId; level: number };
   /** A milestone was just earned. Its bonus is already in `derived`. */
   milestone: MilestoneDef;
 }
@@ -70,14 +68,16 @@ const num = (v: unknown, fallback = 0) => (typeof v === 'number' && !Number.isNa
 export function sanitizeSave(raw: unknown): SaveData | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const r = raw as Partial<Record<keyof SaveData, unknown>>;
-  // Version 1 had fewer upgrades and no milestones; every field it lacks falls back to its default below.
-  if (r.v !== 1 && r.v !== SAVE_VERSION) return null;
+  // Version 1 had fewer upgrades and no milestones, version 2 a flat upgrade list. Whatever they lack falls back to
+  // its default below; ranks carry over by id, and Dark Matter spent on upgrades that are gone comes back.
+  if (r.v !== 1 && r.v !== 2 && r.v !== SAVE_VERSION) return null;
   const out = newSave();
   out.shards = num(r.shards);
   out.dark = num(r.dark);
   out.tier = Math.min(100000, Math.max(1, Math.floor(num(r.tier, 1))));
   const levels = (r.levels ?? {}) as Record<string, unknown>;
-  for (const id of UPGRADE_IDS) out.levels[id] = Math.min(UPGRADE_BY_ID[id].max, Math.floor(num(levels[id])));
+  for (const id of NODE_IDS) out.levels[id] = Math.min(NODE_BY_ID[id].maxRank, Math.floor(num(levels[id])));
+  if (r.v !== SAVE_VERSION) out.dark = clampFinite(out.dark + retiredRefund(levels));
   const stats = (r.stats ?? {}) as Record<string, unknown>;
   for (const k of Object.keys(out.stats) as Array<keyof SaveData['stats']>) out.stats[k] = num(stats[k]);
   const earned: unknown[] = Array.isArray(r.milestones) ? r.milestones : [];
@@ -128,20 +128,24 @@ export class GameState extends Emitter<StateEvents> {
   constructor(data: SaveData = newSave()) {
     super();
     this.data = data;
-    this.derived = computeStats(data.levels, bonusOf(data));
+    this.derived = computeStats(data.levels, bonusOf(data), data.tier);
   }
 
   touch() {
     const earned = this.claimMilestones();
-    if (earned.length) this.derived = computeStats(this.data.levels, bonusOf(this.data));
+    if (earned.length) this.derived = this.compute();
     this.version++;
     this.emit('change', undefined);
     for (const m of earned) this.emit('milestone', m);
   }
 
   refresh() {
-    this.derived = computeStats(this.data.levels, bonusOf(this.data));
+    this.derived = this.compute();
     this.touch();
+  }
+
+  private compute(): Stats {
+    return computeStats(this.data.levels, bonusOf(this.data), this.data.tier);
   }
 
   /** Runs on every touch, which collected shards alone trigger many times a second, so it allocates only on success. */
@@ -169,30 +173,35 @@ export class GameState extends Emitter<StateEvents> {
     this.touch();
   }
 
-  buyStatus(id: UpgradeId): BuyStatus {
-    const def = UPGRADE_BY_ID[id];
-    const level = this.data.levels[id];
-    if (level >= def.max) return 'maxed';
-    if (def.requires && this.data.levels[def.requires] === 0) return 'locked';
-    const wallet = def.branch === 'meta' ? this.data.dark : this.data.shards;
-    return wallet >= upgradeCost(id, level) ? 'ok' : 'poor';
+  buyStatus(id: NodeId): BuyStatus {
+    const { levels } = this.data;
+    if (levels[id] >= NODE_BY_ID[id].maxRank) return 'maxed';
+    if (!unlocked(levels, id)) return 'locked';
+    return this.wallet(id) >= nodeCost(id, levels[id]) ? 'ok' : 'poor';
   }
 
-  buy(id: UpgradeId): BuyStatus {
+  /** What this node is paid from. */
+  wallet(id: NodeId): number {
+    return NODE_BY_ID[id].branch === 'darkMatter' ? this.data.dark : this.data.shards;
+  }
+
+  buy(id: NodeId): BuyStatus {
     const status = this.buyStatus(id);
     if (status !== 'ok') return status;
-    const cost = upgradeCost(id, this.data.levels[id]);
-    if (UPGRADE_BY_ID[id].branch === 'meta') this.data.dark -= cost;
+    const { levels } = this.data;
+    const cost = nodeCost(id, levels[id]);
+    if (NODE_BY_ID[id].branch === 'darkMatter') this.data.dark -= cost;
     else this.data.shards -= cost;
-    this.data.levels[id]++;
-    // Echo Swarm and Warp Start should pay off right away, not one core later.
-    if (id === 'm_echo') this.data.levels.s_drone = Math.max(this.data.levels.s_drone, this.data.levels.m_echo);
-    if (id === 'm_warp') {
-      this.data.levels.k_velocity = Math.min(UPGRADE_BY_ID.k_velocity.max, this.data.levels.k_velocity + 1);
-      this.data.levels.b_output = Math.min(UPGRADE_BY_ID.b_output.max, this.data.levels.b_output + 1);
+    levels[id]++;
+    // Vanguard Echo should pay off right away, not one core later.
+    if (id === 'm_echo') {
+      const ranks = headStart(levels.m_echo) - headStart(levels.m_echo - 1);
+      levels.s_drone = Math.max(levels.s_drone, levels.m_echo);
+      levels.k_velocity = Math.min(NODE_BY_ID.k_velocity.maxRank, levels.k_velocity + ranks);
+      levels.b_output = Math.min(NODE_BY_ID.b_output.maxRank, levels.b_output + ranks);
     }
     this.refresh();
-    this.emit('purchase', { id, level: this.data.levels[id] });
+    this.emit('purchase', { id, level: levels[id] });
     return 'ok';
   }
 
@@ -217,7 +226,7 @@ export function saveTo(store: KeyValueStore, s: SaveData): boolean {
 /** Idle Siphon income since the save was written. A clock set back pays nothing. */
 export function offlineIncome(s: SaveData, now: number): number {
   if (s.savedAt <= 0) return 0;
-  return offlineShards(s.levels, computeStats(s.levels, bonusOf(s)), s.tier, (now - s.savedAt) / 1000);
+  return offlineShards(s.levels, computeStats(s.levels, bonusOf(s), s.tier), s.tier, (now - s.savedAt) / 1000);
 }
 
 /** Load the browser's own save and pay out the time away. Imported saves go through decodeSave and earn nothing. */

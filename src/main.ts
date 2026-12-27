@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { AudioSettings } from './audio/audioSettings';
 import { SoundEngine } from './audio/soundEngine';
-import type { UpgradeId } from './config/balance';
+import { NODE_BY_ID, type NodeId } from './config/skillTree';
 import { ArenaProgression } from './environment/progression';
 import { CoreEntity } from './game/coreEntity';
 import { Environment } from './game/environment';
@@ -59,13 +59,20 @@ function save() {
 }
 
 const actions: ConsoleActions & { enterVr(): void; importSave(s: SaveData): void } = {
-  buy(id: UpgradeId) {
+  buy(id: NodeId) {
     const status = sim.buy(id);
     if (status === 'ok') {
+      // Dark Matter is scarce and lasts, so it always goes one rank at a time.
+      const more = NODE_BY_ID[id].branch === 'darkMatter' ? 0 : actions.bulk - 1;
+      for (let i = 0; i < more && sim.buy(id) === 'ok'; i++);
       audio.upgrade(state.data.levels[id]);
       weapons.both(0.4, 40);
       save();
     } else audio.deny();
+  },
+  bulk: 1,
+  cycleBulk() {
+    actions.bulk = actions.bulk === 1 ? 10 : actions.bulk === 10 ? Infinity : 1;
   },
   toggleMode() {
     const mode = state.data.settings.mode === 'seated' ? 'standing' : 'seated';
@@ -165,6 +172,7 @@ holo.onPoke = (hand) => rig.haptic(hand, 0.35, 25);
 
 const at = new THREE.Vector3();
 const NUMBER = { normal: new THREE.Color(0xdfeaff), crit: new THREE.Color(0xffd34d), weak: new THREE.Color(0xff8a5c), beam: new THREE.Color(0x7fe6ff), shard: new THREE.Color(0x8dffc6) };
+const UP = new THREE.Vector3(0, 1, 0);
 const beamTotal = { amount: 0, timer: 0 };
 const income = { value: 0, timer: 0 };
 
@@ -208,6 +216,25 @@ sim.on('burst', ({ dir }) => {
   const n = core.outward(dir, new THREE.Vector3());
   fx.ring(at, n, NUMBER.crit, 0.03, 0.42, 0.6, 0.3);
   fx.burst(at, n, 40, NUMBER.crit, 2.2, 0.016, 1, 0.8);
+});
+sim.on('detonate', ({ dir, heat }) => {
+  audio.burst();
+  core.surface(dir, at, 1.03);
+  const n = core.outward(dir, new THREE.Vector3());
+  const k = Math.min(1.5, heat);
+  fx.ring(at, n, NUMBER.weak, 0.04, 0.25 + 0.35 * k, 0.55, 0.3);
+  fx.burst(at, n, Math.round(16 + 34 * k), core.color.hot, 1.6 + k, 0.016, 1, 0.8);
+  weapons.both(0.4 + 0.4 * k, 90 + 90 * k);
+});
+sim.on('coreHot', () => audio.sweetSpot());
+sim.on('echo', ({ dir }) => fx.ring(core.surface(dir, at, 1.03), core.outward(dir, new THREE.Vector3()), NUMBER.beam, 0.02, 0.14, 0.35, 0.2));
+sim.on('faultShatter', ({ dir }) => {
+  audio.plateBreak();
+  fx.ring(core.surface(dir, at, 1.05), core.outward(dir, new THREE.Vector3()), NUMBER.beam, 0.08, 0.3, 0.5, 0.2);
+});
+sim.on('cascade', () => {
+  fx.ring(core.group.position, UP, NUMBER.crit, 0.26, 0.75, 0.6, 0.08);
+  audio.lightning();
 });
 sim.on('overheat', () => audio.overheat());
 sim.on('droneFire', () => audio.droneZap());

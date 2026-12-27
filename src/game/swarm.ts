@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { soundscape } from '../audio/soundscape';
-import { SWARM } from '../config/balance';
 import type { CoreEntity } from './coreEntity';
 import type { Effects } from './fx';
 import { SHATTER } from './prestige';
@@ -300,7 +299,7 @@ export class Swarm {
       if (warm) this.warm(this.pylons);
       return;
     }
-    this.charge = Math.min(1, this.charge + dt / SWARM.pylonInterval);
+    this.charge = Math.min(1, this.charge + dt / this.sim.state.derived.pylonInterval);
     const flash = Math.max(0, 1 - this.bolt.age / BOLT_LIFE);
     for (let i = 0; i < count; i++) {
       const orb = this.pylonTip(i, this.orbs[i]!);
@@ -381,7 +380,7 @@ export class Swarm {
     if (!(dt > 0)) return;
     this.recentDamage *= Math.exp(-dt / DPS_MEMORY);
     const st = this.sim.state.derived;
-    const swarm = this.sim.shattering ? 0 : st.droneDps + st.sawDps + (st.pylonDamage * st.pylonChain) / SWARM.pylonInterval;
+    const swarm = this.sim.shattering ? 0 : st.droneDps + st.sawDps + (st.pylonDamage * st.pylonChain) / st.pylonInterval;
     soundscape.dps = this.recentDamage / DPS_MEMORY + swarm;
   }
 

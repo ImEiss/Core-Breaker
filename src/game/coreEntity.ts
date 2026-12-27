@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WEAKPOINT, type TierDef } from '../config/balance';
+import { FAULT, WEAKPOINT, type TierDef } from '../config/balance';
 import { PLATE_STYLES, type BeltDef, type PlateStyle } from '../config/tiers';
 import type { Effects } from './fx';
 import { icosphereFaces } from './icosphere';
@@ -13,6 +13,8 @@ const INNER_SCALE = 0.78;
 const REACTOR_REST = 0.15;
 const REACTOR_EXPOSED = 0.215;
 const MAX_PLATES = 180;
+/** Fracture zones share the instanced decal of the weakpoints, so they cost no draw call of their own. */
+const MAX_FAULTS = 2;
 const MAX_SLABS = 10;
 /** The belt rides just outside the shield. */
 const BELT_RADIUS = 1.16;
@@ -434,28 +436,32 @@ export class CoreEntity {
     this.fractures = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
       uniforms: { uCracks: { value: cracks }, uTime: { value: 0 } },
       vertexShader: /* glsl */ `
-        varying vec2 vUv; varying float vAge;
+        varying vec2 vUv; varying float vAge, vZone;
         void main() {
-          vUv = uv * 2.0 - 1.0; vAge = instanceColor.r;
+          vUv = uv * 2.0 - 1.0; vAge = instanceColor.r; vZone = instanceColor.g;
           gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
         }`,
       fragmentShader: /* glsl */ `
-        uniform sampler2D uCracks; uniform float uTime; varying vec2 vUv; varying float vAge;
+        uniform sampler2D uCracks; uniform float uTime; varying vec2 vUv; varying float vAge, vZone;
         void main() {
           float r = length(vUv), fall = max(0.0, 1.0 - r);
           float vein = 1.0 - smoothstep(0.02, 0.14, texture2D(uCracks, vUv * 0.32 + 0.5).r);
           float ring = smoothstep(0.05, 0.0, abs(r - mix(0.9, 0.3, vAge)));
           float beat = 0.75 + 0.25 * sin(uTime * 9.0);
           vec3 c = vec3(1.0, 0.72, 0.25) * (fall * fall * 1.1 * beat + vein * fall * 1.6) + vec3(1.0, 0.93, 0.7) * ring * 0.8;
-          gl_FragColor = vec4(c, 1.0);
+          // A fracture zone: a wide cold web whose rim runs down as hits wear it out.
+          float turn = atan(vUv.y, vUv.x) / 6.283185 + 0.5;
+          float rim = smoothstep(0.05, 0.0, abs(r - 0.9)) * (0.25 + 0.75 * step(vAge, turn));
+          vec3 z = vec3(0.45, 0.85, 1.0) * (vein * fall * 1.5 + fall * 0.12) + vec3(0.75, 0.95, 1.0) * rim * 0.55;
+          gl_FragColor = vec4(mix(c, z, vZone), 1.0);
           #include <colorspace_fragment>
         }`,
       transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending,
-    }), WEAKPOINT.max);
+    }), WEAKPOINT.max + MAX_FAULTS);
     this.fractures.frustumCulled = false;
     this.fractures.renderOrder = 6;
     this.fractures.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    for (let i = 0; i < WEAKPOINT.max; i++) this.fractures.setColorAt(i, new THREE.Color(0, 0, 0));
+    for (let i = 0; i < WEAKPOINT.max + MAX_FAULTS; i++) this.fractures.setColorAt(i, new THREE.Color(0, 0, 0));
 
     this.belt = new THREE.Mesh(buildBelt(), new THREE.ShaderMaterial({
       uniforms: {
@@ -656,7 +662,9 @@ export class CoreEntity {
     }
     this.flashIn = Math.max(0, this.flashIn - dt);
     uStrike.value = Math.max(0, uStrike.value - dt * 4.5);
-    uSurge.value += ((this.sim.surge > 0 ? 1 : 0) - uSurge.value) * Math.min(1, dt * 4);
+    // Core Heat shows in the same cracks a Fracture Surge lights up.
+    const glow = Math.min(1.5, (this.sim.surge > 0 ? 1 : 0) + 0.9 * this.sim.coreHeat);
+    uSurge.value += (glow - uSurge.value) * Math.min(1, dt * 4);
   }
 
   private updateBelt(dt: number) {
@@ -809,7 +817,7 @@ export class CoreEntity {
       const size = 0.21 * grow;
       tmpM.compose(tmpS.copy(tmpV).multiplyScalar(CORE_RADIUS * (lift + 0.015)), base, new THREE.Vector3(size, size, size));
       this.fractures.setMatrixAt(f, tmpM);
-      this.fractures.instanceColor!.setX(f++, w.age / WEAKPOINT.lifetime);
+      this.fractures.instanceColor!.setXYZ(f++, w.age / WEAKPOINT.lifetime, 0, 0);
       for (let k = 0; k < 3; k++, i++) {
         const s = 0.02 * grow * (k === 0 ? 1.25 * beat : 0.75) * (1 + 0.5 * w.focus);
         const a = (k * 2.1) + w.id;
@@ -821,13 +829,24 @@ export class CoreEntity {
         this.crystals.instanceColor!.setXYZ(i, c, c * (0.85 - 0.35 * w.focus), c * (0.35 + 0.4 * beat - 0.5 * w.focus));
       }
     }
+    for (const z of this.sim.faults.slice(0, MAX_FAULTS)) {
+      tmpV.set(z.dir.x, z.dir.y, z.dir.z);
+      const lift = belt && Math.abs(z.dir.y) < belt.halfHeight + FAULT.radius ? BELT_RADIUS + 0.05 : 1.045;
+      const size = 2 * CORE_RADIUS * Math.sin(FAULT.radius) * Math.min(1, z.age * 3);
+      tmpM.compose(tmpS.copy(tmpV).multiplyScalar(CORE_RADIUS * lift), tmpQ.setFromUnitVectors(FORWARD, tmpV), new THREE.Vector3(size, size, size));
+      this.fractures.setMatrixAt(f, tmpM);
+      this.fractures.instanceColor!.setXYZ(f++, z.wear, 1, 0);
+    }
     this.crystals.count = i;
     this.fractures.count = f;
-    this.crystals.visible = this.fractures.visible = i > 0;
+    this.crystals.visible = i > 0;
+    this.fractures.visible = f > 0;
     (this.fractures.material as THREE.ShaderMaterial).uniforms.uTime!.value = this.time;
-    if (i > 0) {
+    if (f > 0) {
       this.fractures.instanceMatrix.needsUpdate = true;
       this.fractures.instanceColor!.needsUpdate = true;
+    }
+    if (i > 0) {
       this.crystals.instanceMatrix.needsUpdate = true;
       this.crystals.instanceColor!.needsUpdate = true;
     }

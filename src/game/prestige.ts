@@ -1,6 +1,5 @@
-import {
-  SHATTER_RESETS_TREES, UPGRADES, clampFinite, darkMatterFor, memoryKeep, type Levels,
-} from '../config/balance';
+import { SHATTER_RESETS_TREES, clampFinite, darkMatterFor, headStart, memoryKeep } from '../config/balance';
+import { SKILL_NODES, type Levels } from '../config/skillTree';
 import { bonusOf, type SaveData } from './state';
 
 /** Choreography of a Core Shatter in seconds of real time. The simulation and the visuals share it. */
@@ -17,12 +16,12 @@ export function levelsAfterShatter(levels: Levels): Levels {
   if (!SHATTER_RESETS_TREES) return { ...levels };
   const keep = memoryKeep(levels.m_memory);
   const next = { ...levels };
-  for (const u of UPGRADES) {
-    if (u.branch === 'meta') continue;
+  for (const u of SKILL_NODES) {
+    if (u.branch === 'darkMatter') continue;
     next[u.id] = Math.floor(levels[u.id] * keep + 1e-9);
   }
-  next.k_velocity += levels.m_warp;
-  next.b_output += levels.m_warp;
+  next.k_velocity += headStart(levels.m_echo);
+  next.b_output += headStart(levels.m_echo);
   // Lasers stay unlocked for good: neither playstyle should ever be taken away.
   next.b_unlock = levels.b_unlock;
   next.s_drone = Math.max(next.s_drone, levels.m_echo);

@@ -11,8 +11,8 @@ Read `PROJECT_STATE.md` for what is done, controls, and the polish list. Keep bo
 | `npm install` | once |
 | `npm run dev` | HTTPS dev server on the LAN (self-signed, needed for WebXR on a headset) |
 | `npm run dev:http` | plain HTTP, for desktop or `adb reverse tcp:5173 tcp:5173` |
-| `npm test` | headless economy, pacing, combat, save, settings, arena and audio tests |
-| `npm run sim` | balance report: clear times per tier for three simulated playstyles |
+| `npm test` | headless economy, skill tree, pacing, combat, save, settings, arena and audio tests |
+| `npm run sim` | balance report: clear times to tier 20, ranks bought, detonations and new keystones for three simulated playstyles |
 | `npx tsc --noEmit` | type check |
 | `npm run build` | type check and production build to `dist/` |
 | `npm run preview` | serve `dist/` (service worker active) |
@@ -25,7 +25,7 @@ URL flags: `?stats` shows fps, CPU ms, draw calls. `?debug` exposes `window.cb` 
 ## Quest 3 rules (non-negotiable)
 
 - 72 Hz: 13.9 ms per frame, CPU and GPU, both eyes.
-- Under 150 draw calls as reported by `renderer.info` in VR, which counts both eyes. Highest seen so far is 80, in the headset emulator at tiers 6 and 8 with a full swarm and both lasers.
+- Under 150 draw calls as reported by `renderer.info` in VR, which counts both eyes. Highest seen so far is 84, in the headset emulator at tier 8 with a full swarm, both lasers and detonations. Colton's limit for this stage of the game is 85, so new effects reuse existing meshes and pools.
 - Never add `EffectComposer` or any screen-space pass. Glow is additive sprites and shader rims.
 - Anything repeated is an `InstancedMesh`. New particle types are GPU pools: general effects go in `src/game/fx.ts`, impact and swarm effects in `src/game/vfx/`. Hide a pool while nothing in it is alive, so it costs no draw call.
 - Upload little per frame. Pools upload only spawned slots; the console uploads at most one canvas per frame.
@@ -37,11 +37,12 @@ URL flags: `?stats` shows fps, CPU ms, draw calls. `?debug` exposes `window.cb` 
 The simulation knows nothing about graphics. Views listen to its events and never change it.
 
 ```
-src/config/balance.ts    every number: upgrades, HP and Dark Matter scaling, formulas, computeStats()
+src/config/balance.ts    every number: heat, armor, shields, fractures, HP and Dark Matter scaling, formulas, computeStats()
+src/config/skillTree.ts  the 54 nodes: branch, parents, ranks, cost, keystones, layout; visibility, unlocking, refunds for old saves
 src/config/tiers.ts      look and rules of each core: palette, plate style, reactor, belt, crust, clusters, surges
 src/config/milestones.ts milestone conditions and their permanent bonuses
-src/game/sim.ts          GameSim: punches, beams, heat, combo, weakpoints, surges, belt, swarm ticks, shatter; emits events
-src/game/coreModel.ts    plate, shield and reactor HP, crust regrowth
+src/game/sim.ts          GameSim: punches, beams, Core Heat and detonation, combo, weakpoints, fractures, armor, surges, belt, swarm ticks, shatter; emits events
+src/game/coreModel.ts    plate, shield and reactor HP, shield recovery, crust regrowth
 src/game/state.ts        GameState: wallet, levels, purchases, milestones, save/load/validate, offline income
 src/game/prestige.ts     Core Shatter rules and timing
 src/game/prestigePreview.ts payout, progress and damage multiplier shown on the Dark Matter page
@@ -53,7 +54,7 @@ src/game/swarm.ts        drones, saws, pylons, and which impact effect each even
 src/game/vfx/            swarm models and materials, LineSegments batch, sparks, rings and shard trails
 src/game/environment.ts  sky, stars, bay floor, lights, flash
 src/environment/progression.ts arena stages, eight-node tier tracker, rim pulse
-src/sim/                 headless players and the `npm run sim` report, never imported by the game
+src/sim/                 headless players, what a build is worth to them (`valuation.ts`) and the `npm run sim` report, never imported by the game
 src/vr/xrRig.ts          XR session, hands, ERGONOMICS, recentering, desktop camera
 src/vr/calibrationStore.ts comfort settings, saved under their own key
 src/vr/haptics.ts        vibration patterns and their priorities
@@ -72,7 +73,16 @@ src/pwa.ts, public/sw.js install, offline, store launch check
 src/main.ts              wiring and frame loop
 ```
 
-Pure (no Three.js, no DOM): `config/`, `sim`, `coreModel`, `state`, `prestige`, `prestigePreview`, `icosphere`, `vec`, `events`, `src/sim/`, `calibrationStore`, `haptics`, `soundscape`, `musicStages`, `sfxRules`, `audioSettings`, `scale`. Keep them that way; the tests import them directly.
+Pure (no Three.js, no DOM): `config/` (the skill tree included), `sim`, `coreModel`, `state`, `prestige`, `prestigePreview`, `icosphere`, `vec`, `events`, `src/sim/`, `calibrationStore`, `haptics`, `soundscape`, `musicStages`, `sfxRules`, `audioSettings`, `scale`. Keep them that way; the tests import them directly.
+
+## Combat and skill tree rules
+
+- **Beam primes, punch detonates.** Beams fill `coreHeat`; the next punch spends all of it. This works from the first laser on. *Thermal Shatter* only amplifies it.
+- In `punch()` charge, heat and weakpoint multipliers **add**. Multiplying them once made everything else a player owns irrelevant.
+- *Core Overheat* lets a pure laser player hold the heat instead: the burn grows, and a detonation releases `BURN.release` seconds of it. Without that release the odd punch made such a player slower.
+- Fists beat shields and fractures, and only fists **expose** the core to beams and swarm. No defense may ever need fists: shields recover only up to `SHIELD.regenBudget`, armor never reaches 100%.
+- A node unlocks when **all** parents are owned, shows once **any** is, and never locks again once owned. Ids are save keys: never rename one. When removing one, add it to `RETIRED` so its Dark Matter is refunded, and bump `SAVE_VERSION`.
+- `x, y` are layout units inside a branch, children further out than their parents. They are there for the coming visual tree; the panels ignore them.
 
 ## Coordinate spaces
 
@@ -82,9 +92,9 @@ Pure (no Three.js, no DOM): `config/`, `sim`, `coreModel`, `state`, `prestige`, 
 
 ## Conventions
 
-- All damage goes through `GameSim.strike()`. Tuning goes in `src/config/`: numbers in `balance.ts`, tier looks and rules in `tiers.ts`, milestones in `milestones.ts`.
-- After changing numbers run `npm test`. The pacing tests simulate real playthroughs: lasers 58 to 90 s, first drone 2 to 3 min, first shatter 6 to 10 min. Several playstyles are also played to the end of tier 8, and one to tier 25. `npm run sim` shows where time goes; watch the longest wait between purchases as well as the clear time. Anything that pays no shards at the start of a core, such as a shield, grows into the whole core at high tiers.
-- Changing the save shape: bump `SAVE_VERSION` and migrate in `sanitizeSave`, which must accept anything without producing NaN. Version 2 is current and version 1 still loads. Raise the cache name in `public/sw.js` only if its logic changes.
+- All damage goes through `GameSim.strike()`. Tuning goes in `src/config/`: numbers in `balance.ts`, nodes in `skillTree.ts`, tier looks and rules in `tiers.ts`, milestones in `milestones.ts`.
+- After changing numbers run `npm test`. The pacing tests simulate real playthroughs: lasers 58 to 90 s, first drone 2 to 3 min, first shatter 6 to 10 min. Several playstyles are also played to the end of tier 8, and one to tier 25. `npm run sim` shows where time goes, and `tests/traps.test.ts` fails when a player does much better without a node; watch the longest wait between purchases as well as the clear time. Anything that pays no shards at the start of a core, such as a shield, grows into the whole core at high tiers.
+- Changing the save shape: bump `SAVE_VERSION` and migrate in `sanitizeSave`, which must accept anything without producing NaN. Version 3 is current; versions 1 and 2 still load. Raise the cache name in `public/sw.js` only if its logic changes.
 - `GpuPool` reuses `instanceMatrix` as 16 raw floats, not as a transform. Each shader documents its layout.
 - Custom shaders must end with `#include <colorspace_fragment>`.
 - Comfort: never move the camera, no strobing, `Environment.flash` stays capped.

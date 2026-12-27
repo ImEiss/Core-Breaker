@@ -1,7 +1,8 @@
-import { UPGRADES, formatNumber, upgradeCost, type Branch, type UpgradeId } from '../config/balance';
+import { formatNumber } from '../config/balance';
+import { BRANCHES, BRANCH_NODES, NODE_BY_ID, nodeCost, visibility, type NodeId } from '../config/skillTree';
 import type { GameSim } from '../game/sim';
 import { decodeSave, type SaveData } from '../game/state';
-import { BRANCH_STYLE, type ConsoleActions } from './holoConsole';
+import { BRANCH_STYLE, bulkLabel, needs, type ConsoleActions } from './holoConsole';
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -17,10 +18,11 @@ export class Hud {
   private wallet = el('div', 'wallet');
   private vr = el('button', 'vr', 'Enter VR');
   private vrNote = el('span', 'note');
+  private bulk = el('button', '', '');
   private mode = el('button', '', '');
   private mute = el('button', '', '');
   private stats = el('div', 'stats');
-  private rows: Array<{ id: UpgradeId; button: HTMLButtonElement; level: HTMLElement; effect: HTMLElement; cost: HTMLElement }> = [];
+  private rows: Array<{ id: NodeId; button: HTMLButtonElement; level: HTMLElement; effect: HTMLElement; cost: HTMLElement }> = [];
   private timer = 0;
   private open = false;
 
@@ -69,17 +71,21 @@ export class Hud {
 
   private buildDrawer() {
     this.drawer.inert = true;
-    this.drawer.append(this.wallet);
-    for (const b of ['kinetic', 'beam', 'swarm', 'meta'] as Branch[]) {
+    this.bulk.onclick = () => {
+      this.act.cycleBulk();
+      this.refresh();
+    };
+    this.drawer.append(this.wallet, this.bulk);
+    for (const b of BRANCHES) {
       const section = el('section');
       section.style.setProperty('--c', BRANCH_STYLE[b].color);
       section.append(el('h2', '', `${BRANCH_STYLE[b].title}`));
-      for (const u of UPGRADES.filter((x) => x.branch === b)) {
+      for (const u of BRANCH_NODES[b]) {
         const button = el('button', 'row');
-        const main = el('span', 'main'), name = el('strong', '', u.name), level = el('em'), effect = el('small'), cost = el('span', 'cost');
-        button.title = u.desc;
+        const main = el('span', 'main'), name = el('strong', u.isKeystone ? 'keystone' : '', u.name), level = el('em'), effect = el('small'), cost = el('span', 'cost');
+        button.title = u.description;
         name.append(level);
-        main.append(name, el('small', '', u.desc), effect);
+        main.append(name, el('small', '', u.description), effect);
         button.append(main, cost);
         button.onclick = () => this.act.buy(u.id);
         section.append(button);
@@ -136,16 +142,19 @@ export class Hud {
     this.mode.textContent = s.data.settings.mode === 'seated' ? 'Seated' : 'Standing';
     this.mute.textContent = s.data.settings.muted ? 'Sound off' : 'Sound on';
     if (!this.open) return;
+    this.bulk.textContent = bulkLabel(this.act.bulk);
     this.wallet.textContent = `${formatNumber(s.data.shards)} shards` + (s.data.stats.shatters > 0 ? `   ${formatNumber(s.data.dark)} dark matter` : '');
     for (const r of this.rows) {
-      const u = UPGRADES.find((x) => x.id === r.id)!;
+      const u = NODE_BY_ID[r.id];
+      r.button.hidden = visibility(s.data.levels, r.id) === 'hidden';
+      if (r.button.hidden) continue;
       const level = s.data.levels[r.id];
       const status = s.buyStatus(r.id);
       r.button.dataset.status = status;
       r.button.disabled = status !== 'ok';
-      r.level.textContent = u.max > 1 ? ` Lv ${level}` : '';
-      r.effect.textContent = status === 'maxed' ? u.effect(level) : `${u.effect(level)} \u2192 ${u.effect(level + 1)}`;
-      r.cost.textContent = status === 'maxed' ? (u.max === 1 ? 'ONLINE' : 'MAX') : status === 'locked' ? 'LOCKED' : formatNumber(upgradeCost(r.id, level));
+      r.level.textContent = u.maxRank > 1 ? ` ${level} / ${u.maxRank}` : '';
+      r.effect.textContent = status === 'locked' ? needs(s.data.levels, u) : status === 'maxed' ? u.effect(level) : `${u.effect(level)} \u2192 ${u.effect(level + 1)}`;
+      r.cost.textContent = status === 'maxed' ? (u.maxRank === 1 ? 'ONLINE' : 'MAX') : status === 'locked' ? 'LOCKED' : formatNumber(nodeCost(r.id, level));
     }
   }
 }
