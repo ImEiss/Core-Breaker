@@ -2,19 +2,35 @@
 
 ## Complete
 
-- **Core loop**: punch, collect shards, buy, break 3 to 4 armor layers and a reactor, Core Shatter, next tier. Tiers 1 to 4 are authored; later tiers are generated without limit.
+- **Core loop**: punch, collect shards, buy, break the armor layers and a reactor, Core Shatter, next tier. Tiers 1 to 8 are authored, see [Core tiers](#core-tiers); later tiers are generated without limit.
 - **Kinetic**: velocity-scaled punches with swept contact, crits, combo streak, shockwave.
 - **Beam**: dual lasers with aim magnetism, heat, a sweet spot, vent burst on release, overheat lockout, weakpoint forks, shard magnet.
-- **Swarm**: up to 64 drones, 4 ring saws, chain-lightning pylons, siphon.
-- **Prestige**: shatter animation, Dark Matter, five permanent upgrades. Shields from tier 2, two shield phases per layer from tier 4.
+- **Swarm**: up to 64 banking drones that fire in volleys, 4 ring saws, chain-lightning pylons, siphon. It grows up to 6x stronger (more with Idle Siphon) after about 12 s without a punch or beam, so hands-off play works.
+- **Prestige**: shatter animation, Dark Matter, twelve permanent upgrades. Idle Siphon also pays for time away, up to a cap.
+- **Milestones**: twelve, awarded automatically, each a small permanent bonus. A gold ring on the core marks one; **no text names it yet**.
+- **Impact effects**: fracture sparks, shockwave rings and shard trails that curve into the collector.
+- **Audio**: layered punches that vary in pitch, a chime that climbs with consecutive weakpoints (resets after 8 s), a laser hum that rises with heat, vent and overheat hisses, an ambience that swells with DPS, and a three-stage Core Shatter drop. A limiter keeps the mix from clipping.
 - **VR**: seated and standing layouts, recenter, controllers and hand tracking, haptics, poke and pointer console, deck that follows a standing player around the core.
 - **Settings page** on the console, in VR and on desktop: core reach, console height and tilt, punch sensitivity, haptic strength, seated or standing, recenter, performance readout, defaults. Every press applies and saves at once. Reach, height and tilt are kept separately for seated and standing.
 - **First-time guide**: a three-step banner above the status arc on brand-new saves and after a reset. It rests dimmed after 12 s and lights up again when the step can be done.
 - **Desktop**: everything playable with mouse and keyboard, plus an HTML upgrade drawer.
-- **Saves**: every 10 s, on purchase, on leaving the page; export, import, reset.
+- **Saves**: every 10 s, on purchase, on leaving the page; export, import, reset. Format version 2; version 1 saves still load.
 - **Purchases**: scaffold only, see [Selling the full unlock](#selling-the-full-unlock). Everything is free and nothing is locked.
 - **PWA**: manifest, icons, offline cache, automatic VR when launched as an installed store app.
 - **CI**: tests and build on every pull request, deploy to GitHub Pages from `main`.
+
+### Core tiers
+
+| Tier | Core | New rule |
+|---|---|---|
+| 1 | Basalt Geode | none |
+| 2 | Cobalt Bastion | shields, on every tier from here |
+| 3 | Solar Relic | Fracture Surges, on every tier from here: 8 s windows with richer shards and stronger weakpoints |
+| 4 | Void Singularity | weakpoints open in threes; two shield phases per layer from here |
+| 5 | Verdant Hive | crust regrows if left alone; finishing a plate before it regrows pays 40% more |
+| 6 | Crimson Leviathan | rotating belt lets 45% of damage through; aim at the gaps, above or below |
+| 7 | Glacial Paradox | crust and clusters |
+| 8 | Prismatic Omega | belt, crust, clusters of four and faster surges |
 
 ### Pacing (from the simulation tests)
 
@@ -23,7 +39,9 @@
 | Dual Focus Lasers | about 65 s |
 | First drone | about 2 min 10 s |
 | First Core Shatter | about 9 min |
-| Tiers 2 to 30 | mostly 5 to 20 min each |
+| Tiers 2 to 8 | 3 to 14 min each |
+| Tiers 9 to 18 | 10 to 22 min each |
+| Tiers 19 to 29 | 21 to 39 min each |
 
 ### Design decision (confirmed by Colton)
 
@@ -31,9 +49,14 @@ Core Shatter resets shards and the three trees, as in a normal prestige loop, bu
 
 ## Verified, and not
 
-Verified in Chromium: desktop play through real mouse and keyboard input, save, reload, offline start, and a VR session in Meta's IWER emulator (enter, recenter, swings, poke, pointer, lasers, standing walk-around, hand tracking, exit). Also there: settings by poke and by mouse, core reach while seated and while walked round the core, the guide from start to finish.
+Verified in Chromium: desktop play through real mouse and keyboard input, save, reload, offline start, and a VR session in Meta's IWER emulator (enter, recenter, swings, poke, pointer, lasers, standing walk-around, hand tracking, exit). The three changes merged on 2026-12-27 were then run together from the production build: punching, lasers, purchases and reload on desktop, cores 1 to 9 broken by script, and emulated VR sessions with lasers and a Core Shatter at tiers 1 and 6, plus swings at tier 1. No console errors. Also there: settings by poke and by mouse, core reach while seated and while walked round the core, the guide from start to finish.
 
-**Not verified on a physical Quest 3**: frame rate, haptic feel, audio mix, text legibility, comfort of the reach distances. Peak load measured on desktop is 31 draw calls and 14k triangles, about double that in VR. The guide and the performance readout add one each per eye while shown.
+**Not verified on a physical Quest 3**: frame rate, haptic feel, audio mix, text legibility, comfort of the reach distances. Highest draw calls seen: 36 on desktop, and 72 in the emulator for both eyes, at tier 6 with a full swarm, both lasers and the guide showing. The performance readout adds one per eye.
+
+## Known issues
+
+- **Shielded cores wash out to near white under a full swarm**, worst at tier 8. Every hit resets the shield's hit glow (`shieldHit` in `coreEntity.ts`), and a big swarm hits often enough to keep it lit. The plates are hard to read until the shield breaks.
+- The ambience does not count the swarm's resting bonus, so it stays a little quieter than it should in hands-off play.
 
 ## Controls
 

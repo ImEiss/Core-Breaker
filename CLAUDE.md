@@ -11,7 +11,7 @@ Read `PROJECT_STATE.md` for what is done, controls, and the polish list. Keep bo
 | `npm install` | once |
 | `npm run dev` | HTTPS dev server on the LAN (self-signed, needed for WebXR on a headset) |
 | `npm run dev:http` | plain HTTP, for desktop or `adb reverse tcp:5173 tcp:5173` |
-| `npm test` | headless economy, combat and save tests (about 2 s) |
+| `npm test` | headless economy, playstyle, combat, save and settings tests |
 | `npx tsc --noEmit` | type check |
 | `npm run build` | type check and production build to `dist/` |
 | `npm run preview` | serve `dist/` (service worker active) |
@@ -24,11 +24,11 @@ URL flags: `?stats` shows fps, CPU ms, draw calls. `?debug` exposes `window.cb` 
 ## Quest 3 rules (non-negotiable)
 
 - 72 Hz: 13.9 ms per frame, CPU and GPU, both eyes.
-- Under 150 draw calls as reported by `renderer.info` in VR, which counts both eyes. Peak today is about 31 on desktop, so about 62 in VR.
+- Under 150 draw calls as reported by `renderer.info` in VR, which counts both eyes. Highest seen so far is 72, in the headset emulator at tier 6 with a full swarm and both lasers.
 - Never add `EffectComposer` or any screen-space pass. Glow is additive sprites and shader rims.
-- Anything repeated is an `InstancedMesh`. New particle types go in `src/game/fx.ts` as a `GpuPool`.
+- Anything repeated is an `InstancedMesh`. New particle types are GPU pools: general effects go in `src/game/fx.ts`, impact and swarm effects in `src/game/vfx/`. Hide a pool while nothing in it is alive, so it costs no draw call.
 - Upload little per frame. Pools upload only spawned slots; the console uploads at most one canvas per frame.
-- No geometry, material or shader creation during play. Build it at startup.
+- No geometry, material or shader creation during play. Build it at startup, and draw anything that starts hidden once, so its shader compiles then (see `WARM_FRAMES` in `swarm.ts`).
 - No sample files or image assets.
 
 ## Architecture
@@ -36,27 +36,33 @@ URL flags: `?stats` shows fps, CPU ms, draw calls. `?debug` exposes `window.cb` 
 The simulation knows nothing about graphics. Views listen to its events and never change it.
 
 ```
-src/config/balance.ts    every number: upgrades, tiers, formulas, computeStats()
-src/game/sim.ts          GameSim: punches, beams, heat, combo, weakpoints, swarm ticks, shatter; emits events
-src/game/coreModel.ts    plate, shield and reactor HP
-src/game/state.ts        GameState: wallet, levels, purchases, save/load/validate
+src/config/balance.ts    every number: upgrades, HP and Dark Matter scaling, formulas, computeStats()
+src/config/tiers.ts      look and rules of each core: palette, plate style, reactor, belt, crust, clusters, surges
+src/config/milestones.ts milestone conditions and their permanent bonuses
+src/game/sim.ts          GameSim: punches, beams, heat, combo, weakpoints, surges, belt, swarm ticks, shatter; emits events
+src/game/coreModel.ts    plate, shield and reactor HP, crust regrowth
+src/game/state.ts        GameState: wallet, levels, purchases, milestones, save/load/validate, offline income
 src/game/prestige.ts     Core Shatter rules and timing
 src/game/icosphere.ts    plate layout shared by sim and renderer
 src/game/coreEntity.ts   core visuals, weakpoints, shatter animation
 src/game/fx.ts           GPU-animated pools: sparks, debris, shards, rings, bolts, numbers
 src/game/weapons.ts      gauntlet contact, lasers, haptics
-src/game/swarm.ts        drones, saws, pylons
+src/game/swarm.ts        drones, saws, pylons, and which impact effect each event triggers
+src/game/vfx/            swarm models and materials, LineSegments batch, sparks, rings and shard trails
 src/game/environment.ts  sky, stars, bay floor, lights, flash
 src/vr/xrRig.ts          XR session, hands, ERGONOMICS, recentering, desktop camera
+src/vr/calibrationStore.ts comfort settings, saved under their own key
 src/vr/desktopInput.ts   mouse, touch, keyboard
-src/ui/holoConsole.ts    3D console: canvas panels, ray and poke input, hints
+src/ui/holoConsole.ts    3D console: canvas panels, ray and poke input, settings page, first-time guide, hints
 src/ui/hud.ts            HTML overlay: Enter VR, Tab drawer, import/export
 src/audio/soundEngine.ts Web Audio synth
+src/audio/soundscape.ts  current DPS, written by the swarm and read by the ambience
+src/store/monetization.ts purchase scaffold, not called by the game yet
 src/pwa.ts, public/sw.js install, offline, store launch check
 src/main.ts              wiring and frame loop
 ```
 
-Pure (no Three.js, no DOM): `config/`, `sim`, `coreModel`, `state`, `prestige`, `icosphere`, `vec`, `events`. Keep them that way; the tests import them directly.
+Pure (no Three.js, no DOM): `config/`, `sim`, `coreModel`, `state`, `prestige`, `icosphere`, `vec`, `events`, `calibrationStore`, `soundscape`. Keep them that way; the tests import them directly.
 
 ## Coordinate spaces
 
@@ -66,9 +72,9 @@ Pure (no Three.js, no DOM): `config/`, `sim`, `coreModel`, `state`, `prestige`, 
 
 ## Conventions
 
-- All damage goes through `GameSim.strike()`. All tuning goes in `balance.ts`.
-- After changing numbers run `npm test`. The pacing tests simulate real playthroughs: lasers 58 to 90 s, first drone 2 to 3 min, first shatter 6 to 10 min.
-- Changing the save shape: bump `SAVE_VERSION` and migrate in `sanitizeSave`, which must accept anything without producing NaN. Raise the cache name in `public/sw.js` only if its logic changes.
+- All damage goes through `GameSim.strike()`. Tuning goes in `src/config/`: numbers in `balance.ts`, tier looks and rules in `tiers.ts`, milestones in `milestones.ts`.
+- After changing numbers run `npm test`. The pacing tests simulate real playthroughs: lasers 58 to 90 s, first drone 2 to 3 min, first shatter 6 to 10 min. Four playstyles are also played to the end of tier 8.
+- Changing the save shape: bump `SAVE_VERSION` and migrate in `sanitizeSave`, which must accept anything without producing NaN. Version 2 is current and version 1 still loads. Raise the cache name in `public/sw.js` only if its logic changes.
 - `GpuPool` reuses `instanceMatrix` as 16 raw floats, not as a transform. Each shader documents its layout.
 - Custom shaders must end with `#include <colorspace_fragment>`.
 - Comfort: never move the camera, no strobing, `Environment.flash` stays capped.
