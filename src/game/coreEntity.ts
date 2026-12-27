@@ -228,7 +228,7 @@ class PlateLayer {
           col += heat * (crack * (0.5 + 1.5 * damage) + seam * (0.35 + damage) + damage * damage * 0.35) * pulse;
           // A surge breathes light through the seams, slowly enough never to strobe.
           col += uHot * uSurge * (0.12 + 0.5 * seam + 0.3 * rim) * (0.8 + 0.2 * sin(uTime * 4.0));
-          col += (uAlt * 0.35 + 0.15) * uStrike;
+          col += (uAlt * 0.2 + 0.08) * uStrike;
           col = mix(col, vec3(1.0), vS.g * 0.75);
           gl_FragColor = vec4(col * uDim, 1.0);
           #include <colorspace_fragment>
@@ -301,7 +301,10 @@ export class CoreEntity {
   private knockVel = new THREE.Vector3();
   private imploded = false;
   private rebuilt = true;
+  /** Whole-shield pulse when it comes up. */
   private shieldGlow = 0;
+  /** Patch of light where the player's last blow or beam met the shield. */
+  private shieldPatch = 0;
   private belt: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   private beltOpen = 0;
   private beltGlow = 0;
@@ -390,7 +393,10 @@ export class CoreEntity {
     this.halo.renderOrder = 5;
 
     this.shield = new THREE.Mesh(new THREE.IcosahedronGeometry(CORE_RADIUS * 1.13, 5), new THREE.ShaderMaterial({
-      uniforms: { uColor: { value: this.color.accent }, uGlow: { value: 0 }, uAmount: { value: 0 }, uTime: { value: 0 }, ...this.hit, uHitDir: { value: this.shieldDir } },
+      uniforms: {
+        uColor: { value: this.color.accent }, uGlow: { value: 0 }, uPatch: { value: 0 }, uPatchDir: { value: new THREE.Vector3(0, 0, 1) },
+        uAmount: { value: 0 }, uTime: { value: 0 }, ...this.hit, uHitDir: { value: this.shieldDir },
+      },
       vertexShader: /* glsl */ `
         varying vec3 vN, vV, vP;
         ${SQUASH}
@@ -400,11 +406,12 @@ export class CoreEntity {
           gl_Position = projectionMatrix * mv;
         }`,
       fragmentShader: /* glsl */ `
-        uniform vec3 uColor; uniform float uGlow, uAmount, uTime; varying vec3 vN, vV, vP;
+        uniform vec3 uColor, uPatchDir; uniform float uGlow, uPatch, uAmount, uTime; varying vec3 vN, vV, vP;
         void main() {
           float rim = pow(1.0 - max(0.0, dot(normalize(vN), normalize(vV))), 2.2);
           float bands = smoothstep(0.9, 1.0, sin(vP.y * 60.0 - uTime * 2.0)) + smoothstep(0.93, 1.0, sin(atan(vP.x, vP.z) * 18.0));
-          gl_FragColor = vec4(uColor * (rim * 0.9 + bands * 0.12 + uGlow * 0.4) * (0.35 + 0.65 * uAmount), 1.0);
+          float patchGlow = uPatch * pow(max(0.0, dot(vP, uPatchDir)), 14.0) * 0.55;
+          gl_FragColor = vec4(uColor * (rim * 0.9 + bands * 0.12 + uGlow * 0.4 + patchGlow) * (0.35 + 0.65 * uAmount), 1.0);
           #include <colorspace_fragment>
         }`,
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -534,6 +541,12 @@ export class CoreEntity {
           this.outer.flash[i] = Math.max(this.outer.flash[i]!, h.source === 'punch' ? 1 : 0.35);
         }
       });
+      // The swarm reports no 'hit', which is what keeps it from lighting the shield: at several strikes a second
+      // it would never go dark again, and the core would vanish behind white.
+      if (sim.core.shield > 0) {
+        this.shieldPatch = Math.max(this.shieldPatch, h.source === 'punch' ? 1 : 0.6);
+        this.outward(h.dir, this.shield.material.uniforms.uPatchDir!.value as THREE.Vector3);
+      }
       if (h.source === 'punch') {
         this.outward(h.dir, n);
         this.knockVel.addScaledVector(n, -0.35 * Math.min(1.6, h.speed / 2.5));
@@ -585,7 +598,6 @@ export class CoreEntity {
       fx.ring(this.group.position, n.set(0, 1, 0), gold, 0.3, 1, 1.2, 0.05);
       fx.burst(this.group.position, n.set(0, 1, 0), 24, gold, 1.2, 0.012, 1.4, 1.2);
     });
-    sim.on('shieldHit', () => (this.shieldGlow = 1));
     sim.on('shieldUp', () => (this.shieldGlow = 1.5));
     sim.on('shieldBreak', () => {
       fx.burst(this.group.position, n.set(0, 0, 0), 40, this.color.accent, 1.6, 0.014, 2, 0.7);
@@ -688,6 +700,7 @@ export class CoreEntity {
     this.shield.position.copy(this.knock);
     this.flare = Math.max(0, this.flare - dt * 3);
     this.shieldGlow = Math.max(0, this.shieldGlow - dt * 4);
+    this.shieldPatch = Math.max(0, this.shieldPatch - dt * 4);
 
     this.unfold = Math.min(1, this.unfold + dt / 0.7);
     const ease = 1 - (1 - this.unfold) ** 3;
@@ -757,6 +770,7 @@ export class CoreEntity {
     if (this.shield.visible) {
       const su = this.shield.material.uniforms;
       su.uGlow!.value = this.shieldGlow;
+      su.uPatch!.value = this.shieldPatch;
       su.uAmount!.value = core.shield / core.shieldMax;
       su.uTime!.value = this.time;
     }
