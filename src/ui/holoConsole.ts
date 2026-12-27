@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { VOLUME_MAX, type AudioSettings, type Volume } from '../audio/audioSettings';
 import {
   BEAM, UPGRADES, formatNumber, legacyStrength, tierDef, upgradeCost, type Branch, type UpgradeDef, type UpgradeId,
 } from '../config/balance';
@@ -8,7 +9,7 @@ import type { GameSim } from '../game/sim';
 import { HAPTIC_LEVELS, LIMITS, type HapticLevel, type StepKey } from '../vr/calibrationStore';
 import type { XrRig } from '../vr/xrRig';
 
-export type Page = 'beam' | 'meta' | 'settings' | 'system';
+export type Page = 'beam' | 'meta' | 'settings' | 'sound' | 'system';
 
 export interface ConsoleActions {
   buy(id: UpgradeId): void;
@@ -256,8 +257,10 @@ export class HoloConsole {
   private guideFade = 0;
   onHover: () => void = () => {};
   onPoke: (hand: 0 | 1) => void = () => {};
+  /** After any button ran, wherever the press came from. */
+  onPress: () => void = () => {};
 
-  constructor(private sim: GameSim, private rig: XrRig, private fx: Effects, private act: ConsoleActions) {
+  constructor(private sim: GameSim, private rig: XrRig, private fx: Effects, private act: ConsoleActions, private audio: AudioSettings) {
     const branch = (b: () => Branch) => () => this.branchKey(b());
     const P = 0.37, bend = 0.55;
     this.panels = {
@@ -395,6 +398,7 @@ export class HoloConsole {
   private press(r: Region) {
     this.pressGlow = 1;
     r.run();
+    this.onPress();
   }
 
   private cast(stageRay: THREE.Ray): { panel: Panel; region: Region | null; point: THREE.Vector3 } | null {
@@ -727,12 +731,13 @@ export class HoloConsole {
     this.button(p, at(0), y, w, h, this.rig.mode === 'seated' ? 'Seated' : 'Standing', false, blue, this.act.toggleMode, size);
     this.button(p, at(1), y, w, h, 'Recenter', false, blue, this.act.recenter, size);
     this.button(p, at(2), y, w, h, this.metaReady() ? 'Dark Matter \u25cf' : 'Dark Matter', this.page === 'meta', meta, () => this.setPage('meta'), size);
-    this.button(p, at(3), y, w, h, 'Settings', this.page === 'settings', blue, () => this.setPage('settings'), size);
+    this.button(p, at(3), y, w, h, 'Settings', this.page === 'settings' || this.page === 'sound', blue, () => this.setPage(this.page === 'sound' ? 'sound' : 'settings'), size);
     this.button(p, at(4), y, w, h, 'System', this.page === 'system', blue, () => this.setPage('system'), size);
   }
 
   private centerKey(): string {
     if (this.page === 'system') return this.systemKey();
+    if (this.page === 'sound') return `${this.audio.version}|${this.rig.calibration.version}|${this.sim.state.data.settings.muted}`;
     if (this.page === 'settings') return `${this.rig.mode}${this.rig.calibration.version}`;
     return `${this.branchPage}${this.branchKey(this.page)}`;
   }
@@ -740,6 +745,7 @@ export class HoloConsole {
   private drawCenter(p: Panel) {
     if (this.page === 'system') this.drawSystem(p);
     else if (this.page === 'settings') this.drawSettings(p);
+    else if (this.page === 'sound') this.drawSound(p);
     else this.drawBranch(p, this.page);
   }
 
@@ -750,7 +756,8 @@ export class HoloConsole {
     const blue = '#7fb4ff';
     this.frame(p, blue);
     text(g, 'SETTINGS', 40, 66, 44, '#9fc4ff', 800);
-    text(g, `Calibrating ${mode} play`, p.pxW - 40, 64, 30, MUTED, 500, 'right');
+    text(g, `Calibrating ${mode} play`, 730, 64, 30, MUTED, 500, 'right');
+    this.button(p, 764, 12, 220, 70, 'Sound \u25b6', false, blue, () => (this.page = 'sound'));
 
     const signed = (v: number, unit: string) => `${v > 0 ? '+' : ''}${v}${unit}`;
     const rows: Array<[StepKey, string, string, (v: number) => string]> = [
@@ -796,6 +803,52 @@ export class HoloConsole {
     this.button(p, at(1), last, w, 120, 'Recenter', false, blue, this.act.recenter);
     this.button(p, at(2), last, w, 120, cal.perfHud ? 'Perf HUD: on' : 'Perf HUD: off', cal.perfHud, '#63f5b4', () => cal.togglePerfHud(), 31);
     this.button(p, at(3), last, w, 120, 'Defaults', false, '#ff9d5c', () => cal.resetComfort(mode));
+  }
+
+  /** Second page of the settings: volumes, and the switch for controller haptics. */
+  private drawSound(p: Panel) {
+    const { audio, rig } = this;
+    const { calibration: cal } = rig;
+    const { muted } = this.sim.state.data.settings;
+    const { g } = p;
+    const blue = '#7fb4ff', green = '#63f5b4', h = 100;
+    this.frame(p, blue);
+    text(g, 'SOUND', 40, 66, 44, '#9fc4ff', 800);
+    this.button(p, 764, 12, 220, 70, '\u25c0 Comfort', false, blue, () => (this.page = 'settings'));
+    const head = (y: number, name: string, note: string, on: boolean, toggle: () => void) => {
+      text(g, name, 40, y + 46, 38, INK, 700);
+      text(g, note, 40, y + 80, 25, MUTED);
+      this.button(p, 344, y, 130, h, on ? 'On' : 'Off', on, green, toggle);
+    };
+    const rows: Array<[Volume, string, string, boolean, () => void]> = [
+      ['master', 'Master', 'Everything', !muted, this.act.toggleMute],
+      ['music', 'Music', 'Changes with the arena', audio.on('music'), () => audio.toggle('music')],
+      ['sfx', 'Effects', 'Punches, lasers, swarm', audio.on('sfx'), () => audio.toggle('sfx')],
+    ];
+    rows.forEach(([key, name, note, on, toggle], i) => {
+      const y = 104 + i * 118;
+      head(y, name, note, on, toggle);
+      const step = (x: number, label: string, dir: 1 | -1) => {
+        g.globalAlpha = audio.canStep(key, dir) ? 1 : 0.35;
+        this.button(p, x, y, 130, h, label, false, blue, () => audio.step(key, dir), 52);
+        g.globalAlpha = 1;
+      };
+      step(494, '\u2212', -1);
+      step(854, '+', 1);
+      const v = audio.volume(key);
+      g.globalAlpha = on ? 1 : 0.45;
+      text(g, `${v * 10}%`, 739, y + 52, 42, INK, 800, 'center', 190);
+      box(g, 644, y + 72, 190, 10, 5, 'rgba(255,255,255,0.14)');
+      if (v > 0) box(g, 644, y + 72, (190 * v) / VOLUME_MAX, 10, 5, blue);
+      g.globalAlpha = 1;
+    });
+    head(104 + 3 * 118, 'Haptics', 'Controllers only', cal.haptics !== 'off', () => {
+      cal.toggleHaptics();
+      rig.haptic(0, 0.6, 120);
+      rig.haptic(1, 0.6, 120);
+    });
+    text(g, 'Strength is on the Comfort page', 494, 104 + 3 * 118 + 60, 28, MUTED);
+    this.button(p, 40, 594, 300, 104, 'Defaults', false, '#ff9d5c', () => audio.reset());
   }
 
   private perfKey() {
