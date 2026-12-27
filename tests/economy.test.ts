@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  HUGE, IDLE, UPGRADES, UPGRADE_IDS, WEAKPOINT, computeStats, emptyLevels, formatNumber, offlineHours, speedFactor,
-  tierDef, upgradeCost, type Branch, type UpgradeId,
-} from '../src/config/balance';
+import { HUGE, IDLE, WEAKPOINT, computeStats, formatNumber, offlineHours, speedFactor, tierDef } from '../src/config/balance';
+import { SKILL_NODES, NODE_IDS, emptyLevels, nodeCost, type Branch, type NodeId } from '../src/config/skillTree';
 import { MILESTONES, milestoneBonus, milestoneEffect, type MilestoneId } from '../src/config/milestones';
 import { AUTHORED_TIERS } from '../src/config/tiers';
 import { CoreModel } from '../src/game/coreModel';
@@ -84,7 +82,7 @@ describe('long run: no soft-locks, NaN or Infinity', () => {
       }
     }
     const maxed = emptyLevels();
-    for (const u of UPGRADES) maxed[u.id] = u.max;
+    for (const u of SKILL_NODES) maxed[u.id] = u.maxRank;
     for (const v of Object.values(computeStats(maxed))) expect(Number.isFinite(Number(v))).toBe(true);
     const save = newSave();
     save.levels = maxed;
@@ -112,11 +110,11 @@ describe('long run: no soft-locks, NaN or Infinity', () => {
 
 describe('costs and formatting', () => {
   it('costs rise strictly and end at the cap', () => {
-    for (const u of UPGRADES) {
-      for (let l = 1; l < Math.min(u.max, 60); l++) expect(upgradeCost(u.id, l)).toBeGreaterThan(upgradeCost(u.id, l - 1));
-      expect(upgradeCost(u.id, u.max)).toBe(Infinity);
+    for (const u of SKILL_NODES) {
+      for (let l = 1; l < Math.min(u.maxRank, 60); l++) expect(nodeCost(u.id, l)).toBeGreaterThan(nodeCost(u.id, l - 1));
+      expect(nodeCost(u.id, u.maxRank)).toBe(Infinity);
       expect(u.effect(0)).not.toMatch(/NaN|undefined/);
-      expect(u.effect(u.max)).not.toMatch(/NaN|undefined/);
+      expect(u.effect(u.maxRank)).not.toMatch(/NaN|undefined/);
     }
   });
   it('faster punches do more, up to the safety cap', () => {
@@ -219,7 +217,7 @@ describe('core shatter', () => {
     });
     const d = sim.state.data;
     expect(d).toMatchObject({ tier: 2, shards: 0, dark: 12 });
-    expect(d.levels).toMatchObject({ b_unlock: 1, k_velocity: 0, m_power: 2, m_echo: 3, s_drone: 3 });
+    expect(d.levels).toMatchObject({ b_unlock: 1, k_velocity: 6, m_power: 2, m_echo: 3, s_drone: 3 });
     // Quitting mid-animation resumes on the new core with the reward banked.
     const resumed = decodeSave(encodeSave(sim.save()))!;
     expect(resumed).toMatchObject({ tier: 2, dark: 12, core: null });
@@ -261,7 +259,7 @@ describe('save and load', () => {
     const s = loadFrom(store)!;
     expect(s).toMatchObject({ shards: 0, dark: 0, tier: 1, settings: { mode: 'seated' } });
     expect(s.levels.k_velocity).toBe(400);
-    expect(Object.keys(s.levels).sort()).toEqual([...UPGRADE_IDS].sort());
+    expect(Object.keys(s.levels).sort()).toEqual([...NODE_IDS].sort());
     const sim = new GameSim(new GameState(s));
     checkFinite(sim);
     expect(sim.core.layerFraction).toBe(1);
@@ -295,7 +293,7 @@ interface Archetype {
   /** Trees they invest in, besides Auto-Siphon and Dark Matter. */
   branches: Branch[];
   /** Dark Matter upgrades that do nothing for this style. */
-  skip: UpgradeId[];
+  skip: NodeId[];
   punchesPerSecond: number;
   speed: number;
   reaction: number;
@@ -303,12 +301,12 @@ interface Archetype {
 
 const BASE = { punchesPerSecond: 1.6, speed: 2.3, reaction: 1.6 };
 const ARCHETYPES = {
-  'seated laser': { ...BASE, mode: 'seated', weapon: 'laser', branches: ['beam'], skip: ['m_crit', 'm_idle', 'm_echo'] },
+  'seated laser': { ...BASE, mode: 'seated', weapon: 'laser', branches: ['beam', 'synergy'], skip: ['m_crit', 'm_idle', 'm_echo'] },
   // Walking round to a weakpoint takes a standing player longer.
-  'standing brawler': { ...BASE, mode: 'standing', weapon: 'fists', branches: ['kinetic'], skip: ['m_overclock', 'm_idle', 'm_echo'], reaction: 2 },
+  'standing brawler': { ...BASE, mode: 'standing', weapon: 'fists', branches: ['kinetic', 'synergy'], skip: ['m_overclock', 'm_idle', 'm_echo'], reaction: 2 },
   // Punches only until the first drone of each core, then never touches the core again.
-  'swarm idler': { ...BASE, mode: 'seated', weapon: 'swarm', branches: ['swarm'], skip: ['m_sight', 'm_respawn', 'm_crit', 'm_overclock', 'm_surge'] },
-  'balanced hybrid': { ...BASE, mode: 'seated', weapon: 'both', branches: ['kinetic', 'beam', 'swarm'], skip: [] },
+  'swarm idler': { ...BASE, mode: 'seated', weapon: 'swarm', branches: ['swarm', 'synergy'], skip: ['m_sight', 'm_crit', 'm_overclock'] },
+  'balanced hybrid': { ...BASE, mode: 'seated', weapon: 'both', branches: ['kinetic', 'beam', 'swarm', 'synergy'], skip: [] },
 } satisfies Record<string, Archetype>;
 
 interface StyleRun {
@@ -334,25 +332,25 @@ function runStyle(a: Archetype, shatters: number, seed: number, maxSeconds = 20 
     longestWait = Math.max(longestWait, t - lastBuy);
     lastBuy = t;
   });
-  const meta = UPGRADES.filter((u) => u.branch === 'meta' && !a.skip.includes(u.id)).map((u) => u.id);
-  const trees = UPGRADES.filter((u) => a.branches.includes(u.branch) || u.id === 's_siphon').map((u) => u.id);
-  const cheapest = (ids: UpgradeId[]) => {
-    let best: UpgradeId | null = null, bestCost = Infinity;
+  const meta = SKILL_NODES.filter((u) => u.branch === 'darkMatter' && !a.skip.includes(u.id)).map((u) => u.id);
+  const trees = SKILL_NODES.filter((u) => a.branches.includes(u.branch) || u.id === 's_siphon').map((u) => u.id);
+  const cheapest = (ids: NodeId[]) => {
+    let best: NodeId | null = null, bestCost = Infinity;
     for (const id of ids) {
       const status = state.buyStatus(id);
       if (status === 'maxed' || status === 'locked') continue;
       // Power and yield never run out and always help, so players favor them.
-      const cost = upgradeCost(id, state.data.levels[id]) * (id === 'm_power' || id === 'm_yield' ? 0.5 : 1);
+      const cost = nodeCost(id, state.data.levels[id]) * (id === 'm_power' || id === 'm_yield' ? 0.5 : 1);
       if (cost < bestCost) [best, bestCost] = [id, cost];
     }
     return best;
   };
   const nextTree = () => {
-    const opener: UpgradeId | null = a.weapon === 'swarm' ? 's_drone' : a.weapon === 'fists' ? null : 'b_unlock';
+    const opener: NodeId | null = a.weapon === 'swarm' ? 's_drone' : a.weapon === 'fists' ? null : 'b_unlock';
     if (opener && state.data.levels[opener] === 0) return state.data.levels.k_velocity < 2 ? 'k_velocity' : opener;
     return cheapest(trees);
   };
-  const buyAll = (next: () => UpgradeId | null) => {
+  const buyAll = (next: () => NodeId | null) => {
     for (let id = next(); id && state.buy(id) === 'ok'; id = next());
   };
 
@@ -550,7 +548,7 @@ describe('core tiers', () => {
   });
 
   it('Fracture Surges start and end on time and pay more', () => {
-    const sim = simAt(3, (s) => (s.levels.m_surge = 2));
+    const sim = simAt(3, (s) => (s.levels.m_sight = 2));
     const surge = sim.core.def.mechanics.surge!;
     const base = sim.weakMult;
     let starts = 0, ends = 0, length = 0;
@@ -581,24 +579,24 @@ describe('core tiers', () => {
 // ---------------------------------------------------------------- dark matter and milestones
 
 describe('dark matter upgrades', () => {
-  const meta = UPGRADES.filter((u) => u.branch === 'meta');
+  const meta = SKILL_NODES.filter((u) => u.branch === 'darkMatter');
 
-  it('offers twelve, and every one changes something', () => {
-    expect(meta).toHaveLength(12);
+  it('offers ten, and every one changes something', () => {
+    expect(meta).toHaveLength(10);
     const base = JSON.stringify(computeStats(emptyLevels()));
     // These act on the shatter or on milestones rather than on combat stats.
-    const elsewhere: UpgradeId[] = ['m_memory', 'm_echo', 'm_warp', 'm_legacy'];
+    const elsewhere: NodeId[] = ['m_memory', 'm_echo', 'm_legacy', 'm_abyss'];
     for (const u of meta) {
       if (!elsewhere.includes(u.id)) expect(JSON.stringify(computeStats({ ...emptyLevels(), [u.id]: 1 })), u.id).not.toBe(base);
     }
   });
 
-  it('Warp Start pays at once and again on every new core', () => {
+  it('Vanguard Echo pays at once and again on every new core', () => {
     const st = new GameState();
     st.data.dark = 1000;
-    st.buy('m_warp');
-    st.buy('m_warp');
-    expect(st.data.levels).toMatchObject({ k_velocity: 2, b_output: 2 });
+    st.data.levels.m_yield = 1;
+    for (let i = 0; i < 4; i++) st.buy('m_echo');
+    expect(st.data.levels).toMatchObject({ k_velocity: 8, b_output: 8, s_drone: 4 });
     const sim = new GameSim(st, mulberry(1));
     st.derived.punchDamage = 1e12;
     for (let i = 0; i < 400 && !sim.shattering; i++) {
@@ -606,7 +604,7 @@ describe('dark matter upgrades', () => {
       sim.update(0.1);
     }
     expect(st.data).toMatchObject({ tier: 2, shards: 0 });
-    expect(st.data.levels).toMatchObject({ k_velocity: 2, b_output: 2 });
+    expect(st.data.levels).toMatchObject({ k_velocity: 8, b_output: 8, s_drone: 4 });
   });
 
   it('Idle Siphon pays for time away, up to a cap, and never for a clock set back', () => {
@@ -692,7 +690,7 @@ describe('milestones', () => {
     };
     const s = sanitizeSave(old)!;
     expect(s).toMatchObject({ v: SAVE_VERSION, shards: 50, dark: 9, tier: 3, milestones: [], savedAt: 0 });
-    expect(s.levels).toMatchObject({ k_velocity: 4, m_power: 2, m_warp: 0 });
+    expect(s.levels).toMatchObject({ k_velocity: 4, m_power: 2, m_echo: 0 });
     const st = new GameState(s);
     st.touch();
     expect(st.data.milestones.sort()).toEqual(['first_shatter', 'punch_1000', 'weak_100']);

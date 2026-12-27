@@ -1,4 +1,5 @@
-import { META_POWER, clampFinite, upgradeCost } from '../config/balance';
+import { META_POWER, clampFinite } from '../config/balance';
+import { nodeCost } from '../config/skillTree';
 import type { CoreModel } from './coreModel';
 import { shatterReward } from './prestige';
 import type { SaveData } from './state';
@@ -21,7 +22,7 @@ export interface PrestigePreview {
 export function prestigePreview(s: SaveData, core: Pick<CoreModel, 'brokenFraction'>): PrestigePreview {
   const dark = shatterReward(s);
   let level = s.levels.m_power, left = clampFinite(s.dark + dark);
-  for (let cost = upgradeCost('m_power', level); cost <= left; cost = upgradeCost('m_power', level)) {
+  for (let cost = nodeCost('m_power', level); cost <= left; cost = nodeCost('m_power', level)) {
     left -= cost;
     level++;
   }

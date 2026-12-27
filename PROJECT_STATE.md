@@ -3,10 +3,13 @@
 ## Complete
 
 - **Core loop**: punch, collect shards, buy, break the armor layers and a reactor, Core Shatter, next tier. Tiers 1 to 8 are authored, see [Core tiers](#core-tiers); later tiers are generated without limit.
-- **Kinetic**: velocity-scaled punches with swept contact, crits, combo streak, shockwave.
-- **Beam**: dual lasers with aim magnetism, heat, a sweet spot, vent burst on release, overheat lockout, weakpoint forks, shard magnet.
-- **Swarm**: up to 64 banking drones that fire in volleys, 4 ring saws, chain-lightning pylons, siphon. It grows up to 2x stronger (more with Idle Siphon) after about 12 s without a punch or beam, so hands-off play works.
-- **Prestige**: shatter animation, Dark Matter, twelve permanent upgrades. Every Core Shatter is the prestige and moves up one tier; only a save reset returns to tier 1. The Dark Matter page shows the exact payout, how much of the core is broken, and the damage multiplier now and after spending. Idle Siphon also pays for time away, up to a cap.
+- **Skill tree**: 54 nodes in five branches, see [Skill tree](#skill-tree).
+- **Core Heat**: carving fills a 0 to 100% meter on the core, the next punch spends it in a Thermal Detonation: 6x a punch plus seconds of stored beam at full heat, much less when rushed. The vented core then takes more beam damage for 3 s.
+- **Defenses**: shields recover after a pause (tier 3), fracture zones open (one from tier 4, two from tier 6), hardened armor (tier 6). Fists do double damage to shields and most in fractures. A shield, weakpoint or fracture broken by a fist exposes the core: beams and swarm do 25% more for 4 s.
+- **Kinetic**: velocity-scaled punches with swept contact, crits, combo streak, shockwave, charged blow, echo.
+- **Beam**: dual lasers with aim magnetism, heat, a sweet spot, vent burst on release, overheat lockout, weakpoint forks, shard magnet, ramp, armor melt, third beam, weakpoint lock.
+- **Swarm**: up to 64 banking drones that fire in volleys, 4 ring saws, chain-lightning pylons, carriers, shield sappers, siphon. It grows up to 2x stronger (more with Idle Siphon) after about 12 s without a punch or beam, so hands-off play works.
+- **Prestige**: shatter animation, Dark Matter, ten permanent nodes. Every Core Shatter is the prestige and moves up one tier; only a save reset returns to tier 1. The Dark Matter page shows the exact payout, how much of the core is broken, and the damage multiplier now and after spending. Idle Siphon also pays for time away, up to a cap.
 - **Milestones**: twelve, awarded automatically, each a small permanent bonus. A gold ring on the core marks one and the status arc above the core names it and its bonus for 2.5 seconds. The System page counts them.
 - **Arena stages**: the scenery grows at tiers 3, 5 and 7, and eight floor nodes light up one per tier. A save reset returns it to stage 1.
 - **Impact effects**: fracture sparks, shockwave rings and shard trails that curve into the collector.
@@ -16,8 +19,9 @@
 - **VR**: seated and standing layouts, recenter, controllers and hand tracking, haptics, poke and pointer console, deck that follows a standing player around the core.
 - **Settings page** on the console, in VR and on desktop: core reach, console height and tilt, punch sensitivity, haptic strength, seated or standing, recenter, performance readout, defaults. Every press applies and saves at once. Reach, height and tilt are kept separately for seated and standing. A Sound page has on/off and level for Master, Music and Effects, and Haptics on/off.
 - **First-time guide**: a three-step banner above the status arc on brand-new saves and after a reset. It rests dimmed after 12 s and lights up again when the step can be done.
+- **Console bridge**: the panels list every node that is revealed or owned, in pages, with Synergy and Dark Matter pages in the center and a Buy x1, x10 or max switch. A node with a missing parent shows what it needs. Temporary, until the wrap-around tree replaces it.
 - **Desktop**: everything playable with mouse and keyboard, plus an HTML upgrade drawer.
-- **Saves**: every 10 s, on purchase, on leaving the page; export, import, reset. Format version 2; version 1 saves still load.
+- **Saves**: every 10 s, on purchase, on leaving the page; export, import, reset. Format version 3; versions 1 and 2 still load. Ranks carry over, and Dark Matter spent on the three upgrades that were folded into others (Fault Cadence, Surge Resonance, Warp Start) comes back.
 - **Purchases**: scaffold only, see [Selling the full unlock](#selling-the-full-unlock). Everything is free and nothing is locked.
 - **PWA**: manifest, icons, offline cache, automatic VR when launched as an installed store app.
 - **CI**: every pull request into `main` is type-checked, tested and built, then squash-merged by itself when it passes, and the live game redeploys. Keep a pull request as a draft to hold it. Ones that conflict with `main`, change `.github/` or come from a fork wait for a person.
@@ -28,32 +32,50 @@
 |---|---|---|
 | 1 | Basalt Geode | none |
 | 2 | Cobalt Bastion | shields, on every tier from here |
-| 3 | Solar Relic | Fracture Surges, on every tier from here: 8 s windows with richer shards and stronger weakpoints |
-| 4 | Void Singularity | weakpoints open in threes; two shield phases per layer from here |
+| 3 | Solar Relic | Fracture Surges, on every tier from here: 8 s windows with richer shards and stronger weakpoints. Shields recover from here |
+| 4 | Void Singularity | a fracture zone from here; weakpoints open in threes; two shield phases per layer from here |
 | 5 | Verdant Hive | crust regrows if left alone; finishing a plate before it regrows pays 40% more |
-| 6 | Crimson Leviathan | rotating belt lets 45% of damage through; aim at the gaps, above or below |
+| 6 | Crimson Leviathan | hardened armor and a second fracture zone from here; rotating belt lets 45% of damage through; aim at the gaps, above or below |
 | 7 | Glacial Paradox | crust and clusters |
 | 8 | Prismatic Omega | belt, crust, clusters of four and faster surges |
 
-### Pacing (from the simulation tests)
+### Skill tree
 
-| Milestone | Reference player |
-|---|---|
-| Dual Focus Lasers | about 65 s |
-| First drone | about 2 min 10 s |
-| First Core Shatter | about 9 min |
-| Tiers 2 to 7 | 4 to 7 min each |
-| Tier 8 | about 14 min |
-| Tiers 9 to 18 | 12 to 23 min each |
-| Tiers 19 to 29 | 17 to 34 min each |
+`src/config/skillTree.ts`. Each node has a branch, parents, ranks, a price that grows per rank, a keystone flag and a place `(x, y)` in its branch.
 
-Minutes per tier from `npm run sim`:
+| Branch | Nodes | Keystones |
+|---|---|---|
+| Kinetic | 11 | Overcharge Fist, Echo Fist |
+| Beam | 12 | Dual Focus Lasers, Core Overheat, Prism Array, Weakpoint Lock |
+| Swarm | 11 | Carrier Hubs, Storm Coil |
+| Synergy | 10 | Thermal Shatter, Resonance Cascade |
+| Dark Matter | 10 | Abyssal Drive |
 
-| Player | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
-|---|---|---|---|---|---|---|---|---|
-| Seated laser + swarm | 6.0 | 4.8 | 4.8 | 5.6 | 6.5 | 9.0 | 11.5 | 14.0 |
-| Kinetic brawler | 3.9 | 3.7 | 3.5 | 3.9 | 4.0 | 4.5 | 4.3 | 8.9 |
-| Balanced hybrid | 7.4 | 6.6 | 6.2 | 7.2 | 12.9 | 11.0 | 12.5 | 15.1 |
+### Pacing (from `npm run sim`, means of five seeds)
+
+A new player gets lasers after about 75 s, the first drone after about 2 min 15 s and the first Core Shatter after about 8 min. Tiers 3, 5, 7 and 8 are the walls.
+
+| Player | T1 / P0 | T2 / P1 | T3 / P2 | T4 / P3 | T5 / P4 | T6 / P5 | T7 / P6 | T8 / P7 | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Seated laser + swarm | 6.0 | 4.9 | 5.3 | 4.2 | 6.5 | 5.0 | 11.1 | 15.9 | 58.9 |
+| Kinetic brawler | 4.1 | 5.9 | 6.9 | 5.3 | 10.0 | 7.0 | 9.9 | 10.8 | 59.9 |
+| Balanced hybrid | 4.8 | 5.1 | 7.3 | 5.2 | 6.6 | 4.8 | 6.5 | 9.4 | 49.8 |
+
+| Player | T9 | T10 | T11 | T12 | T13 | T14 | T15 | T16 | T17 | T18 | T19 | T20 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Seated laser + swarm | 11.9 | 11.4 | 16.0 | 10.1 | 9.5 | 7.7 | 7.9 | 8.6 | 10.9 | 6.1 | 8.1 | 10.4 |
+| Kinetic brawler | 6.4 | 5.8 | 8.2 | 3.8 | 3.7 | 3.1 | 3.1 | 3.5 | 4.8 | 2.4 | 3.3 | 4.6 |
+| Balanced hybrid | 6.8 | 4.9 | 7.6 | 5.4 | 5.0 | 3.9 | 4.1 | 3.8 | 5.3 | 2.8 | 3.6 | 5.1 |
+
+The same report for a laser player who punches once in a while, and for players who only ever buy the cheapest node:
+
+| Player | T1 / P0 | T2 / P1 | T3 / P2 | T4 / P3 | T5 / P4 | T6 / P5 | T7 / P6 | T8 / P7 | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Seated laser, one punch every 15 s | 5.4 | 4.6 | 5.4 | 4.1 | 6.1 | 5.1 | 8.9 | 12.6 | 52.2 |
+| Seated laser, one punch every 30 s | 5.7 | 4.5 | 5.0 | 4.0 | 5.3 | 4.9 | 8.5 | 13.2 | 51.3 |
+| Seated laser + swarm, always buys the cheapest node | 6.8 | 7.7 | 10.2 | 8.4 | 14.6 | 10.4 | 16.5 | 27.2 | 101.9 |
+| Kinetic brawler, always buys the cheapest node | 5.3 | 7.8 | 9.9 | 8.8 | 16.8 | 10.0 | 10.9 | 12.9 | 82.4 |
+| Balanced hybrid, always buys the cheapest node | 6.3 | 8.4 | 12.5 | 8.8 | 12.3 | 7.1 | 8.0 | 10.8 | 74.2 |
 
 ### Design decision (confirmed by Colton)
 
@@ -63,12 +85,15 @@ Core Shatter resets shards and the three trees, as in a normal prestige loop, bu
 
 Verified in Chromium: desktop play through real mouse and keyboard input, save, reload, offline start, and a VR session in Meta's IWER emulator (enter, recenter, swings, poke, pointer, lasers, standing walk-around, hand tracking, exit). The three changes merged on 2026-12-27 were then run together from the production build: punching, lasers, purchases and reload on desktop, cores 1 to 9 broken by script, and emulated VR sessions with lasers and a Core Shatter at tiers 1 and 6, plus swings at tier 1. No console errors. Also there: settings by poke and by mouse, core reach while seated and while walked round the core, the guide from start to finish.
 
-**Not verified on a physical Quest 3**: frame rate, haptic feel, audio mix, text legibility, comfort of the reach distances. Highest draw calls seen with a full swarm and both lasers: 42 on desktop at tier 8, and 80 in the emulator for both eyes at tiers 6 and 8. The performance readout adds one per eye.
+The skill tree and heat combat were checked the same way: a save written by the version 2 game loads with its refund, carving and a detonation by mouse and keyboard, every console page, and emulated VR at tiers 4 to 8 and 14. No console errors.
+
+**Not verified on a physical Quest 3**: frame rate, haptic feel, audio mix, text legibility, comfort of the reach distances. Highest draw calls seen with a full swarm and both lasers: 42 on desktop at tier 8, and 84 in the emulator for both eyes at tier 8. The performance readout adds one per eye.
 
 ## Known issues
 
-- The visual burst of a Core Shatter plays twice, about 2 s apart. Sound, flash and haptics play once.
-- An active player who punches hard throughout clears the eight cores in about half the hybrid's time, and the swarm is close to break-even for an active laser player.
+- **Rebuying the tree is a lot of buying.** The simulated hybrid buys about 330 ranks on a tier 7 core, 50 a minute, twice as many as with the old upgrade list. The Buy x10 and max switch softens it. Worth deciding before the visual tree: let Core Memory also keep every keystone and synergy once bought.
+- No keystone or synergy is new at tiers 7 and 8: a player has them all by tier 6 and only adds ranks.
+- From tier 12 on brawler and hybrid clear cores in 2 to 5 minutes, a pure laser player in 6 to 11.
 - The ambience does not count the swarm's resting bonus, so it stays a little quieter than it should in hands-off play.
 
 ## Controls
@@ -123,10 +148,11 @@ Write down the numbers you end on. If they are far from the defaults, change the
 1. **Frame rate**: open with `?stats` (numbers appear on the status arc in VR) and profile with OVR Metrics Tool during a tier 3 fight with full swarm. If GPU-bound, raise foveation in `xrRig.ts` (0.6 now) first. Check tier 7 and later too: if those are GPU-bound, shrink or drop `arena-veil` in `src/environment/progression.ts`.
 2. **Reach and deck angle**: run the calibration checklist above and carry the numbers into the defaults.
 3. **Gauntlet alignment**: the knuckle and fingertip offsets in `updateHand()` are estimates for Touch Plus controllers.
-4. **Punch feel**: `PUNCH.minSpeed`, `refSpeed` and `critSpeed` in `balance.ts` against your real swings, then the haptic curve in `weapons.ts`.
-5. **Hand tracking**: check fast punches are not lost when tracking drops.
-6. **Audio mix** on the headset speakers, especially bass. It was balanced by measurement, not by ear: tune layer levels in `soundtrack.ts` and `STAGE_MIX` in `musicStages.ts`.
-7. **Text size** on the side panels.
+4. **Heat rhythm**: `THERMAL` in `balance.ts`. Two beams fill the core in about 7 s; check that carve, punch, carve feels natural with real arms.
+5. **Punch feel**: `PUNCH.minSpeed`, `refSpeed` and `critSpeed` in `balance.ts` against your real swings, then the haptic curve in `weapons.ts`.
+6. **Hand tracking**: check fast punches are not lost when tracking drops.
+7. **Audio mix** on the headset speakers, especially bass. It was balanced by measurement, not by ear: tune layer levels in `soundtrack.ts` and `STAGE_MIX` in `musicStages.ts`.
+8. **Text size** on the console panels.
 
 ## Package for the Meta Horizon Store
 

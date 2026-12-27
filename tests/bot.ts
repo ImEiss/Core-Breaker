@@ -1,4 +1,4 @@
-import { UPGRADES, upgradeCost, type UpgradeId } from '../src/config/balance';
+import { BRANCH_NODES, SKILL_NODES, nodeCost, type NodeId } from '../src/config/skillTree';
 import { GameSim } from '../src/game/sim';
 import { GameState, type SaveData } from '../src/game/state';
 import type { Vec3 } from '../src/game/vec';
@@ -95,24 +95,23 @@ export function play(
 /** A sensible but not optimal shopper: a couple of punch levels, save for lasers, then cheapest first. */
 function shop(sim: GameSim, p: Player): boolean {
   const s = sim.state;
-  for (const id of ['m_power', 'm_yield', 'm_memory', 'm_sight', 'm_echo'] as UpgradeId[]) {
-    if (s.buyStatus(id) === 'ok' && id !== cheapestMetaSkip(s)) return s.buy(id) === 'ok';
-  }
+  const dark = cheapestDark(s);
+  if (dark && s.buyStatus(dark) === 'ok') return s.buy(dark) === 'ok';
   if (!s.derived.lasers) {
     if (s.data.levels.k_velocity < 2) return s.buy('k_velocity') === 'ok';
     return s.buy('b_unlock') === 'ok';
   }
   // Save for the first drone once the basics are in.
   if (s.data.levels.s_drone === 0 && s.data.levels.k_velocity + s.data.levels.b_output >= 5) return s.buy('s_drone') === 'ok';
-  let best: UpgradeId | null = null;
+  let best: NodeId | null = null;
   let bestCost = Infinity;
-  for (const u of UPGRADES) {
-    if (u.branch === 'meta') continue;
+  for (const u of SKILL_NODES) {
+    if (u.branch === 'darkMatter') continue;
     if (u.branch === 'kinetic' && p.style === 'carver') continue;
     if (u.branch === 'beam' && p.style === 'brawler') continue;
     const status = s.buyStatus(u.id);
     if (status !== 'ok' && status !== 'poor') continue;
-    const cost = upgradeCost(u.id, s.data.levels[u.id]);
+    const cost = nodeCost(u.id, s.data.levels[u.id]);
     if (cost < bestCost) {
       bestCost = cost;
       best = u.id;
@@ -121,8 +120,9 @@ function shop(sim: GameSim, p: Player): boolean {
   return best !== null && s.buy(best) === 'ok';
 }
 
-/** Keep Dark Matter flowing into power and yield before luxuries. */
-function cheapestMetaSkip(s: GameState): UpgradeId | null {
-  const l = s.data.levels;
-  return l.m_power > l.m_yield + 1 ? 'm_power' : null;
+/** Cheapest first, with power and yield before luxuries. */
+function cheapestDark(s: GameState): NodeId | null {
+  const price = (id: NodeId) => nodeCost(id, s.data.levels[id]) * (id === 'm_power' || id === 'm_yield' ? 0.5 : 1);
+  const open = BRANCH_NODES.darkMatter.map((n) => n.id).filter((id) => ['ok', 'poor'].includes(s.buyStatus(id)));
+  return open.sort((a, b) => price(a) - price(b))[0] ?? null;
 }
