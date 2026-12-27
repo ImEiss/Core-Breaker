@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { AudioSettings } from './audio/audioSettings';
 import { SoundEngine } from './audio/soundEngine';
 import type { UpgradeId } from './config/balance';
+import { ArenaProgression } from './environment/progression';
 import { CoreEntity } from './game/coreEntity';
 import { Environment } from './game/environment';
 import { Effects } from './game/fx';
@@ -47,6 +48,7 @@ const audio = new SoundEngine();
 const volumes = new AudioSettings(storage);
 const fx = new Effects();
 const env = new Environment(scene);
+const arena = new ArenaProgression();
 const rig = new XrRig(renderer, camera);
 const core = new CoreEntity(sim, fx);
 const swarm = new Swarm(sim, core, fx);
@@ -128,7 +130,7 @@ const actions: ConsoleActions & { enterVr(): void; importSave(s: SaveData): void
 const holo = new HoloConsole(sim, rig, fx, actions, volumes);
 const hud = new Hud(sim, actions, params.has('stats'));
 
-rig.stage.add(core.group, swarm.group, weapons.group, fx.group, holo.group, env.group);
+rig.stage.add(core.group, swarm.group, weapons.group, fx.group, holo.group, env.group, arena.group);
 scene.add(rig.stage);
 
 // ---------------------------------------------------------------- wiring
@@ -222,12 +224,14 @@ sim.on('shatter', ({ dark }) => {
 sim.on('coreReady', ({ tier }) => {
   const p = sim.core.def.palette;
   env.setPalette(p.sky, p.accent);
+  arena.setTier(tier);
   audio.coreReady(tier);
 });
 state.on('milestone', () => audio.milestone());
 let pendingDark = 0;
 let implosionDue = false;
 env.setPalette(sim.core.def.palette.sky, sim.core.def.palette.accent, true);
+arena.setTier(state.data.tier, true);
 
 function onResize() {
   if (renderer.xr.isPresenting) return;
@@ -282,6 +286,7 @@ function step(dt: number, time: number, frame?: XRFrame) {
   swarm.update(run * slow);
   fx.update(run * slow);
   env.update(run, rig.head);
+  arena.update(run, rig.coreHeight);
   audio.updateLaser((sim.firing[0] || sim.firing[1]) && sim.overheated <= 0 && rig.visible, !!(sim.beams[0] ?? sim.beams[1]), sim.heat, sim.inSweetSpot);
 
   income.timer -= run;
